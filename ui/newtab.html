@@ -1,0 +1,87 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>New Tab</title>
+  <style>
+    html, body { margin: 0; height: 100%; }
+    body { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 32px; padding-bottom: 8vh; box-sizing: border-box;
+      color: #ececef; background: #141518; font: 14px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+    #wall { position: fixed; inset: 0; z-index: -1; }
+    #wall svg, #wall img { width: 100%; height: 100%; display: block; object-fit: cover; }
+    body.photo #wall::after { content: ''; position: absolute; inset: 0; background: rgba(8, 9, 11, .38); } /* keeps text readable on any photo */
+    #clock { font-size: 64px; font-weight: 300; letter-spacing: -1px; font-variant-numeric: tabular-nums; }
+    form { width: min(600px, 86vw); }
+    input { width: 100%; height: 48px; padding: 0 20px; box-sizing: border-box; border-radius: 24px; border: 1px solid rgba(236, 236, 239, .12); outline: 0;
+      background: rgba(18, 19, 22, .82); color: inherit; font: inherit; font-size: 15px; transition: border-color .12s ease; }
+    input::placeholder { color: #8e8f96; }
+    input:focus { border-color: rgba(236, 236, 239, .32); }
+    #tiles { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; max-width: 600px; }
+    #tiles:empty { display: none; }
+    #tiles a { width: 88px; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 4px; border-radius: 12px;
+      color: #c9cad0; text-decoration: none; font-size: 12px; transition: background-color .12s ease; }
+    #tiles a:hover, #tiles a:focus-visible { background: rgba(18, 19, 22, .6); }
+    #tiles a:focus-visible { outline: 2px solid rgba(236, 236, 239, .4); outline-offset: -2px; }
+    #tiles b { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; background: rgba(18, 19, 22, .82);
+      border: 1px solid rgba(236, 236, 239, .08); color: #9a9ba2; font-size: 17px; font-weight: 500; text-transform: uppercase; }
+    #tiles b img { width: 24px; height: 24px; }
+    #tiles span { width: 100%; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .stats { display: flex; gap: 40px; }
+    .stat b { display: block; font-size: 28px; font-weight: 500; font-variant-numeric: tabular-nums; }
+    #blocked { color: #fb6a2c; }
+    .stat span { color: #a3a4ab; font-size: 12px; }
+    #note { max-width: min(600px, 86vw); text-align: center; display: grid; gap: 8px; color: #b9b3d6; font-size: 13px; line-height: 1.5; }
+    #note b { color: #ececef; font-size: 16px; font-weight: 500; }
+    #tor-status { color: #c9a8e6; font-weight: 500; }
+    #note[hidden], #tor-status:empty { display: none; }
+    body.private { background: #17141f; }
+    body.tor { background: #16111d; }
+    #customize { position: fixed; right: 20px; bottom: 20px; height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 12px;
+      border: 1px solid rgba(236, 236, 239, .1); border-radius: 8px; background: rgba(18, 19, 22, .72); color: #c9cad0; font: inherit; font-size: 12px;
+      transition: background-color .12s ease, color .12s ease; }
+    #customize:hover { background: rgba(30, 31, 35, .9); color: #ececef; }
+    #customize:focus-visible { outline: 2px solid rgba(236, 236, 239, .4); outline-offset: 2px; }
+    #customize svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
+    body.private #customize, body.tor #customize { display: none; }
+    /* Light appearance: day wallpapers with dark text. Your own photo keeps light text on its scrim. */
+    @media (prefers-color-scheme: light) {
+      body:not(.photo) { color: #1c1d20; background: #eef0f2; }
+      body:not(.photo) input { background: rgba(255, 255, 255, .86); border-color: rgba(24, 25, 28, .12); }
+      body:not(.photo) input::placeholder { color: #6e6f76; }
+      body:not(.photo) input:focus { border-color: rgba(24, 25, 28, .3); }
+      body:not(.photo) #tiles a { color: #3b3c42; }
+      body:not(.photo) #tiles a:hover, body:not(.photo) #tiles a:focus-visible { background: rgba(255, 255, 255, .6); }
+      body:not(.photo) #tiles a:focus-visible { outline-color: rgba(24, 25, 28, .4); }
+      body:not(.photo) #tiles b { background: rgba(255, 255, 255, .86); border-color: rgba(24, 25, 28, .08); color: #5d5e66; }
+      body:not(.photo) #blocked { color: #c44a14; }
+      body:not(.photo) .stat span { color: #4f5058; }
+      body:not(.photo) #customize { background: rgba(255, 255, 255, .78); border-color: rgba(24, 25, 28, .1); color: #3b3c42; }
+      body:not(.photo) #customize:hover { background: rgba(255, 255, 255, .95); color: #1c1d20; }
+      body:not(.photo) #customize:focus-visible { outline-color: rgba(24, 25, 28, .4); }
+      body.private { background: #efeaf8; }
+      body.tor { background: #f1e9f5; }
+      #note { color: #5a5470; }
+      #note b { color: #1c1d20; }
+      #tor-status { color: #7a3f99; }
+    }
+  </style>
+</head>
+<body>
+  <div id="wall"></div>
+  <div id="clock"></div>
+  <div id="note" hidden><b id="note-title"></b><span id="note-text"></span><span id="tor-status"></span></div>
+  <form action="https://duckduckgo.com/" method="get">
+    <input name="q" placeholder="Search with DuckDuckGo" autofocus autocomplete="off">
+  </form>
+  <div id="tiles"></div>
+  <div class="stats">
+    <div class="stat"><b id="blocked">0</b><span>Trackers and ads blocked</span></div>
+    <div class="stat"><b id="saved">0s</b><span>Time saved, estimated</span></div>
+  </div>
+  <button id="customize" type="button" title="Change the new tab wallpaper">
+    <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>Wallpaper
+  </button>
+  <script src="wallpapers.js"></script>
+  <script src="newtab.js"></script>
+</body>
+</html>

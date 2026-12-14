@@ -1,0 +1,37 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <!-- The article is someone else's HTML: no script of its own may run, and nothing but its images loads. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src https: http: data:">
+  <title>Reader</title>
+  <link rel="stylesheet" href="reader.css">
+</head>
+<body>
+  <header id="bar">
+    <span id="meta"></span>
+    <div class="group" role="group" aria-label="Theme">
+      <button data-theme="auto" title="Match macOS">Auto</button>
+      <button data-theme="light">Light</button>
+      <button data-theme="sepia">Sepia</button>
+      <button data-theme="dark">Dark</button>
+    </div>
+    <div class="group" role="group" aria-label="Font">
+      <button data-font="serif">Serif</button>
+      <button data-font="sans">Sans</button>
+    </div>
+    <div class="group" role="group" aria-label="Text size">
+      <button id="smaller" title="Smaller text (⌘−)">A−</button>
+      <button id="larger" title="Larger text (⌘=)">A+</button>
+    </div>
+    <button id="close" title="Leave reading mode (⇧⌘R)">Close</button>
+  </header>
+  <article>
+    <p id="site"></p>
+    <h1 id="title"></h1>
+    <p id="byline"></p>
+    <div id="content"></div>
+  </article>
+  <script src="reader.js"></script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.claude/
+.DS_Store
+# Made by npm run package
+build/LICENSE.electron
+native/BastionAuth.app/

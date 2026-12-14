@@ -1,0 +1,141 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: http: data:; style-src 'self'">
+  <title>Bastion</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <div id="tabstrip">
+      <div id="tabs"></div>
+      <button id="newtab" class="icon" title="New tab (⌘T)">
+        <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>New tab</span>
+      </button>
+      <button id="collapse" class="icon" title="Collapse tabs"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM9 5v14"/></svg></button>
+      <button id="tabsearch" class="icon" title="Search tabs (⇧⌘A)"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg><span>Search tabs</span></button>
+    </div>
+    <div id="toolbar">
+      <button id="back" class="icon" title="Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <button id="forward" class="icon" title="Forward"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+      <button id="reload" class="icon" title="Reload">
+        <svg class="when-idle" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>
+        <svg class="when-loading" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+      <button id="home" class="icon" title="Home"><svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg></button>
+      <button id="mode" type="button" hidden></button>
+      <form id="omnibox">
+        <svg id="lock" viewBox="0 0 24 24"><path d="M7 11V8a5 5 0 0 1 10 0v3M5 11h14v10H5z"/></svg>
+        <input id="url" spellcheck="false" autocomplete="off" placeholder="Search DuckDuckGo or type a URL">
+        <button id="reader" type="button" class="icon" title="Reading mode (⇧⌘R)" hidden><svg viewBox="0 0 24 24"><path d="M3 5.5C5.5 4 9 4 12 6c3-2 6.5-2 9-.5V19c-2.5-1.5-6-1.5-9 .5-3-2-6.5-2-9-.5z"/><path d="M12 6v13.5"/></svg></button>
+        <button id="key" type="button" class="icon" title="Passwords for this site" hidden><svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2L20 3M16 7l3 3M14 9l2 2"/></svg></button>
+        <button id="star" type="button" class="icon" title="Bookmark this page (⌘D)"><svg viewBox="0 0 24 24"><path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3 6.4 20.2l1.1-6.2L3 9.6l6.2-.9z"/></svg></button>
+      </form>
+      <button id="shield" title="Guard">
+        <svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg>
+        <span id="badge"></span>
+      </button>
+      <button id="downloads-btn" class="icon" title="Downloads (⌥⌘L)" hidden><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg></button>
+      <button id="bookmarks-btn" class="icon" title="Bookmarks (⌥⌘B)"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg></button>
+      <button id="history-btn" class="icon" title="History (⌘Y)"><svg viewBox="0 0 24 24"><path d="M12 7v5l3 2M3 12a9 9 0 1 0 3-6.7M3 4v4h4"/></svg></button>
+      <button id="profile" type="button" title="Profile"></button>
+    </div>
+    <nav id="bar">
+      <div id="bar-items"></div>
+      <button id="bar-more" class="icon" title="All bookmarks"><svg viewBox="0 0 24 24"><path d="M7 6l6 6-6 6M13 6l6 6-6 6"/></svg></button>
+    </nav>
+  </header>
+
+  <aside id="panel" hidden>
+   <section data-panel="shields">
+    <div class="panel-head">
+      <div>
+        <div class="muted">Guard</div>
+        <div id="p-host" class="host"></div>
+      </div>
+      <button class="icon p-close" title="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <div class="toggle-row">
+      <div>
+        <div id="p-status" class="status"></div>
+        <div id="p-sub" class="muted small"></div>
+      </div>
+      <button id="p-toggle" class="switch" role="switch"><span></span></button>
+    </div>
+    <div class="stat">
+      <div id="p-count" class="big">0</div>
+      <div class="muted">ads, trackers &amp; scripts blocked on this page</div>
+    </div>
+    <div id="p-controls" class="controls">
+      <div class="scope" role="group" aria-label="Settings apply to">
+        <button id="p-scope-site" type="button" aria-pressed="true">This site</button>
+        <button id="p-scope-all" type="button" aria-pressed="false">All sites</button>
+      </div>
+      <label class="ctl"><span>Trackers &amp; ads</span>
+        <select id="p-ads" data-key="ads"><option value="aggressive">Block aggressively</option><option value="standard">Block cross-site</option><option value="allow">Allow all</option></select></label>
+      <div class="ctl"><span id="l-https">Upgrade connections to HTTPS</span><button id="p-https" data-key="https" class="switch" role="switch" aria-labelledby="l-https"><span></span></button></div>
+      <div class="ctl"><span id="l-scripts">Block scripts</span><button id="p-scripts" data-key="scripts" class="switch" role="switch" aria-labelledby="l-scripts"><span></span></button></div>
+      <div class="ctl"><span id="l-fp">Block fingerprinting</span><button id="p-fp" data-key="fp" class="switch" role="switch" aria-labelledby="l-fp"><span></span></button></div>
+      <label class="ctl"><span>Cookies</span>
+        <select id="p-cookies" data-key="cookies"><option value="cross">Block cross-site</option><option value="all">Block all</option><option value="allow">Allow all</option></select></label>
+      <div class="ctl"><span id="l-social">Block social embeds</span><button id="p-social" data-key="social" class="switch" role="switch" aria-labelledby="l-social" title="Facebook, X and LinkedIn buttons, sign-ins and embedded posts on other sites"><span></span></button></div>
+      <div class="ctl"><span id="l-forget">Forget me when I close this site</span><button id="p-forget" data-key="forget" class="switch" role="switch" aria-labelledby="l-forget" title="Delete its cookies and site data once no tab shows it"><span></span></button></div>
+      <div id="p-scope-note" class="muted small"></div>
+      <button id="p-reset" type="button" class="link" hidden>Reset this site to the defaults</button>
+    </div>
+    <details id="p-details">
+      <summary>Blocked requests</summary>
+      <ol id="p-log"></ol>
+    </details>
+    <div class="total muted small">All-time blocked: <b id="p-total">0</b></div>
+   </section>
+
+   <section data-panel="bookmarks">
+    <div class="panel-head">
+      <div class="host">Bookmarks</div>
+      <button class="icon p-close" title="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <input id="bm-search" class="search" placeholder="Search bookmarks" spellcheck="false">
+    <form id="folder-form" class="folder-form">
+      <input id="folder-name" class="search" placeholder="New folder name" spellcheck="false" maxlength="60">
+      <select id="folder-parent" class="folder-select" title="Create inside"></select>
+      <button>Add</button>
+    </form>
+    <ul id="bm-list" class="list"></ul>
+   </section>
+
+   <section data-panel="history">
+    <div class="panel-head">
+      <div class="host">History</div>
+      <button class="icon p-close" title="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <input id="h-search" class="search" placeholder="Search history" spellcheck="false">
+    <ul id="h-list" class="list"></ul>
+    <button id="h-clear" class="danger">Clear browsing history</button>
+   </section>
+   <section data-panel="passwords">
+    <div class="panel-head">
+      <div class="host">Passwords &amp; Autofill</div>
+      <button class="icon p-close" title="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <input id="pw-search" class="search" placeholder="Search passwords, addresses, cards" spellcheck="false">
+    <div class="af-add">
+      <button data-add="login">Add Login</button>
+      <button data-add="address">Add Address</button>
+      <button data-add="card">Add Card</button>
+    </div>
+    <form id="af-form" class="af-form" hidden autocomplete="off">
+      <div id="af-title" class="af-title"></div>
+      <div id="af-fields" class="af-fields"></div>
+      <div id="af-error" class="af-error small" role="alert"></div>
+      <div class="af-buttons"><button type="button" id="af-cancel">Cancel</button><button id="af-save" class="primary">Save</button></div>
+    </form>
+    <ul id="pw-list" class="list"></ul>
+    <div class="muted small pw-note">Encrypted with your Mac's Keychain. Click an entry to fill, copy, show or edit it. Card security codes are never saved.</div>
+   </section>
+  </aside>
+
+  <script src="app.js"></script>
+</body>
+</html>

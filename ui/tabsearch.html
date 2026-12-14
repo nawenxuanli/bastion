@@ -1,0 +1,49 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src data:; style-src 'unsafe-inline'">
+  <style>
+    html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none;
+      font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; color: #e8e8ec; }
+    /* fills the view, TS_W x TS_H in main.js */
+    .box { height: 100%; box-sizing: border-box; display: flex; flex-direction: column; background: #222327;
+      border: 1px solid rgba(232, 233, 236, .1); border-radius: 14px; overflow: hidden; }
+    input { margin: 8px; height: 36px; padding: 0 12px; border: 1px solid rgba(232, 233, 236, .1); border-radius: 10px; outline: none;
+      background: #1a1b1e; color: inherit; font: inherit; }
+    input:focus { border-color: #fb6a2c; }
+    ul { list-style: none; margin: 0; padding: 0 4px 4px; overflow-y: auto; flex: 1; }
+    h2 { font-size: 11px; font-weight: 500; color: #9a9ba3; margin: 8px 12px 4px; }
+    li { height: 44px; box-sizing: border-box; display: flex; align-items: center; gap: 12px; padding: 0 8px 0 12px; border-radius: 10px; }
+    li.sel { background: #2e2f34; }
+    li.empty { color: #9a9ba3; }
+    .fav, .dot { width: 16px; height: 16px; flex: none; }
+    .dot { box-sizing: border-box; border-radius: 50%; border: 1.5px solid #6c6d74; transform: scale(.75); }
+    .text { min-width: 0; flex: 1; }
+    .text div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .url { color: #9a9ba3; font-size: 11px; margin-top: 2px; }
+    li.active .title { color: #fb6a2c; }
+    button { width: 24px; height: 24px; flex: none; display: grid; place-items: center; border: 0; border-radius: 6px; background: none; color: #9a9ba3; visibility: hidden; }
+    li:hover button, li.sel button { visibility: visible; }
+    button:hover { background: #3a3b41; color: #e8e8ec; }
+    svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+    @media (prefers-color-scheme: light) {
+      html, body { color: #1c1d20; }
+      .box { background: #f7f7f8; border-color: rgba(24, 25, 28, .12); }
+      input { background: #fff; border-color: rgba(24, 25, 28, .12); }
+      input:focus { border-color: #ad3f0c; }
+      li.sel { background: #e3e4e8; }
+      h2, li.empty, .url, button { color: #5d5e66; }
+      button:hover { background: #d6d7dc; color: #1c1d20; }
+      li.active .title { color: #ad3f0c; }
+    }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <input id="q" placeholder="Search tabs" spellcheck="false" autofocus>
+    <ul id="list"></ul>
+  </div>
+  <script src="tabsearch.js"></script>
+</body>
+</html>

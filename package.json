@@ -1,0 +1,25 @@
+{
+  "name": "bastion-browser",
+  "version": "0.1.0",
+  "description": "Privacy browser with built-in Guard (ad, tracker, YouTube ad blocking)",
+  "author": "nawenxuanli",
+  "repository": "github:nawenxuanli/bastion",
+  "homepage": "https://github.com/nawenxuanli/bastion",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "icon": "electron build/make-icon.js",
+    "package": "npm run helper && cp node_modules/electron/dist/LICENSE build/LICENSE.electron && electron-packager . Bastion --platform=darwin --icon=build/icon.icns --app-bundle-id=local.bastion.browser --app-category-type=public.app-category.productivity --extend-info=build/info.plist --asar --out=dist --overwrite --ignore=^/build --ignore=^/native --extra-resource=native/BastionAuth.app --extra-resource=build/LICENSE.electron --extra-resource=node_modules/electron/dist/LICENSES.chromium.html --extra-resource=PRIVACY.md --extra-resource=TERMS.md --extra-resource=LICENSE --ignore=^/dist --ignore=\\.test\\.js$ --ignore=^/README --ignore=^/PRIVACY --ignore=^/TERMS --ignore=^/LICENSE && codesign --force --deep --sign - dist/Bastion-darwin-*/Bastion.app",
+    "helper": "sh native/build.sh"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "electron": "^45.6.0"
+  },
+  "dependencies": {
+    "@ghostery/adblocker-electron": "^2.20.3",
+    "@mozilla/readability": "^0.6.0",
+    "tldts-experimental": "^7.6.4"
+  }
+}

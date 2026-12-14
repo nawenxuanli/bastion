@@ -1,0 +1,36 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src data:; style-src 'unsafe-inline'">
+  <style>
+    html, body { margin: 0; background: transparent; overflow: hidden; user-select: none;
+      font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; color: #e8e8ec; }
+    /* 6px padding top + bottom = SUGGEST_PAD 12, each row 48px = SUGGEST_ROW in main.js */
+    ul { list-style: none; margin: 0; padding: 4px; background: #222327; border: 1px solid rgba(232, 233, 236, .1); border-radius: 14px; box-sizing: border-box; height: 100vh; }
+    li { height: 48px; box-sizing: border-box; display: flex; align-items: center; gap: 12px; padding: 0 12px; border-radius: 10px; }
+    li:hover, li.sel { background: #2e2f34; }
+    svg { width: 16px; height: 16px; flex: none; fill: none; stroke: #9a9ba3; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .fav { width: 16px; height: 16px; flex: none; }
+    li.folder svg { stroke: #9a9ba2; }
+    li.empty { color: #9a9ba3; }
+    li.empty:hover { background: none; }
+    .bm svg { stroke: #fb6a2c; fill: #fb6a2c; }
+    .text { min-width: 0; flex: 1; }
+    .text div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .url { color: #9a9ba3; font-size: 11px; margin-top: 2px; }
+    @media (prefers-color-scheme: light) {
+      html, body { color: #1c1d20; }
+      ul { background: #f7f7f8; border-color: rgba(24, 25, 28, .12); }
+      li:hover, li.sel { background: #e3e4e8; }
+      svg, li.folder svg { stroke: #5d5e66; }
+      li.empty, .url { color: #5d5e66; }
+      .bm svg { stroke: #ad3f0c; fill: #ad3f0c; }
+    }
+  </style>
+</head>
+<body>
+  <ul id="list"></ul>
+  <script src="suggest.js"></script>
+</body>
+</html>
