@@ -224,7 +224,7 @@ const shieldsDown = (u, w) => store.allowlist.includes(hostOf(u)) || (!!w && isP
 // Guard's controls, per site (store.sites[host]) over defaults for all sites (store.shieldDefaults) over these.
 // ads: 'aggressive' blocks every listed request, 'standard' lets the site's own (same-site) requests through, 'allow' blocks none.
 // cookies: 'cross' strips cookies from and to other sites' requests in the page, 'all' strips every cookie, 'allow' none.
-const SHIELD_DEFAULTS = { ads: 'aggressive', https: true, scripts: false, fp: true, cookies: 'cross', social: true, forget: false };
+const SHIELD_DEFAULTS = { ads: 'aggressive', https: true, scripts: false, fp: true, cookies: 'cross', social: true, forget: false, referrer: true };
 const privateSites = new Map(); // a private or Tor window's per-site changes: forgotten with those windows, like privateAllow
 const siteOf = (u) => { try { const h = new URL(u).hostname; return getDomain(h) || h; } catch { return ''; } };
 const shieldsFor = (u, w) => ({ ...SHIELD_DEFAULTS, ...store.shieldDefaults, ...store.sites[hostOf(u)], ...(w && isPrivate(w) ? privateSites.get(hostOf(u)) : null) });
@@ -277,8 +277,20 @@ function onBeforeSendHeaders(d, cb) {
     return cb({ requestHeaders: headers });
   }
   const page = pageOf(d, tab);
-  if (!tab || shieldsDown(page, tab.w) || !stripCookies(shieldsFor(page, tab.w), d.url, page) || !Object.keys(d.requestHeaders).some(isCookie)) return cb({});
-  cb({ requestHeaders: Object.fromEntries(Object.entries(d.requestHeaders).filter(([k]) => !isCookie(k))) });
+  if (!tab || shieldsDown(page, tab.w)) return cb({});
+  const set = shieldsFor(page, tab.w);
+  let headers = d.requestHeaders;
+  if (stripCookies(set, d.url, page) && Object.keys(headers).some(isCookie)) headers = Object.fromEntries(Object.entries(headers).filter(([k]) => !isCookie(k)));
+  const ref = set.referrer && trimReferrer(headers.Referer, d.url);
+  if (ref) headers = { ...headers, Referer: ref };
+  cb(headers === d.requestHeaders ? {} : { requestHeaders: headers });
+}
+// Referrer privacy (referrer: true): a request to another site gets only the origin of the page it came from
+// (https://site.com/), even when that page asks to send its full address. Same-site requests keep the full referrer.
+// shortcut: rewrites the Referer header only; the page's document.referrer is set by Chromium, upgrade via a preload if needed.
+function trimReferrer(ref, url) {
+  if (!ref || siteOf(ref) === siteOf(url)) return '';
+  try { const o = `${new URL(ref).origin}/`; return o === ref ? '' : o; } catch { return ''; }
 }
 // "Forget me when I close this site" (forget: true): once no tab in that window's session shows the site any more,
 // its cookies and storage are deleted, so it doesn't remember you next time.
