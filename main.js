@@ -2506,7 +2506,7 @@ function showLoginMenu(w, id) {
 }
 function copySecret(w, secret, what) {
   clipboard.writeText(secret);
-  setTimeout(() => { if (clipboard.readText() === secret) clipboard.clear(); }, 60_000); // don't leave it on the clipboard
+  setTimeout(async () => { if (await clipboard.readText() === secret) clipboard.clear(); }, 60_000); // don't leave it on the clipboard
   showToast(w, `${what} copied; cleared from the clipboard in a minute`);
 }
 // An address or card row in the panel.
