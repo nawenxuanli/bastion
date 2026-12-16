@@ -1821,6 +1821,7 @@ function fileItems(getW) {
     { label: 'Reopen All Closed Tabs', accelerator: 'Alt+Shift+CmdOrCtrl+T', click: run('reopenAllTabs') },
     { label: 'Clear Closed Tabs…', accelerator: 'Ctrl+Alt+Shift+CmdOrCtrl+T', click: run('clearClosedTabs') },
     { label: 'Downloads', accelerator: 'Alt+CmdOrCtrl+L', click: () => showActiveDownloadsMenu(getW()) },
+    { label: 'Download Links from Clipboard', accelerator: 'Shift+CmdOrCtrl+L', click: () => downloadClipboardLinks(getW()) },
     { label: 'Passwords & Autofill', accelerator: 'Alt+CmdOrCtrl+P', click: () => { const w = getW(); if (w && w.panel !== 'passwords') commands.togglePanel('passwords', w); } },
     { label: 'Open Location', accelerator: 'CmdOrCtrl+L', click: () => { const w = getW(); if (!w) return; w.win.webContents.focus(); w.win.webContents.send('focus-url'); } },
   ];
@@ -2592,11 +2593,18 @@ function watchDownloads(s) {
   if (watchedSessions.has(s)) return;
   watchedSessions.add(s);
   s.on('will-download', (_, item) => {
-    item.setSavePath(freeDownloadPath(app.getPath('downloads'), item.getFilename() || 'download'));
-    const d = { id: ++downloadSeq, ses: s, name: path.basename(item.getSavePath()), path: item.getSavePath(), received: 0, total: item.getTotalBytes(), state: 'progressing', item, dl: item };
-    downloads.push(d);
-    const finished = downloads.filter((x) => !x.item);
-    if (finished.length > 30) downloads = downloads.filter((x) => x !== finished[0]);
+    let d = resuming.get(item.getSavePath()); // Resume from Copied Link: the same entry carries on, in the same file
+    if (d) {
+      resuming.delete(d.path);
+      Object.assign(d, { item, dl: item, state: 'progressing' });
+    } else {
+      item.setSavePath(freeDownloadPath(app.getPath('downloads'), item.getFilename() || 'download'));
+      d = { id: ++downloadSeq, ses: s, name: path.basename(item.getSavePath()), path: item.getSavePath(), received: 0, total: item.getTotalBytes(), state: 'progressing', item, dl: item };
+      downloads.push(d);
+      const finished = downloads.filter((x) => !x.item);
+      if (finished.length > 30) downloads = downloads.filter((x) => x !== finished[0]);
+    }
+    d.url = item.getURL();
     item.on('updated', (_, state) => {
       d.received = item.getReceivedBytes();
       d.total = item.getTotalBytes();
@@ -2611,6 +2619,7 @@ function watchDownloads(s) {
       if (state !== 'interrupted') d.dl = null; // only an interrupted one can be resumed
       sendDownloads();
     });
+    if (item.getState() === 'interrupted') item.resume(); // createInterruptedDownload's item waits for resume()
     sendDownloads();
   });
 }
@@ -2640,24 +2649,32 @@ function downloadStatus(d) {
 }
 // ⌥⌘L or the download button: Save PDF when the tab shows one, then the downloads, newest first; a finished file
 // opens on click, a running one offers Pause / Cancel.
-function showDownloadsMenu(w, at) {
+async function showDownloadsMenu(w, at) {
+  const copied = await copiedLink();
   if (!live(w)) return;
   const mine = downloads.filter((d) => d.ses === w.ses).reverse();
   const items = mine.map((d) => {
     const label = `${d.name}  —  ${downloadStatus(d)}`;
     const there = d.state === 'completed' && fs.existsSync(d.path);
+    const copyLink = { label: 'Copy Download Link', enabled: /^https?:/i.test(d.url || ''), click: () => clipboard.writeText(d.url) };
     if (d.item) return { label, submenu: [
       d.item.isPaused() ? { label: 'Resume', click: () => d.item?.canResume() && d.item.resume() } : { label: 'Pause', click: () => d.item?.pause() },
       { label: 'Cancel', click: () => d.item?.cancel() },
+      { type: 'separator' },
+      copyLink,
     ] };
-    if (d.state === 'interrupted' && d.dl?.canResume()) return { label, submenu: [
-      { label: 'Resume', click: () => resumeDownload(d) },
+    if (d.state === 'interrupted' && d.dl) return { label, submenu: [
+      { label: 'Resume', enabled: d.dl.canResume(), click: () => resumeDownload(d) },
+      { label: 'Resume from Copied Link', enabled: !!copied && fs.existsSync(d.path), click: () => resumeFromLink(d, copied) },
+      { type: 'separator' },
+      copyLink,
       { label: 'Remove from List', click: () => { downloads = downloads.filter((x) => x !== d); sendDownloads(); } },
     ] };
     return { label, submenu: [
       { label: 'Open', enabled: there, click: () => shell.openPath(d.path) },
       { label: 'Show in Finder', enabled: there, click: () => shell.showItemInFolder(d.path) },
       { type: 'separator' },
+      copyLink,
       { label: 'Remove from List', click: () => { downloads = downloads.filter((x) => x !== d); sendDownloads(); } },
     ] };
   });
@@ -2666,9 +2683,22 @@ function showDownloadsMenu(w, at) {
     ...(pdf ? [{ label: 'Save PDF to Downloads', click: () => pdf.isDestroyed() || pdf.downloadURL(pdf.getURL()) }, { type: 'separator' }] : []),
     ...(items.length ? items : [{ label: 'No downloads', enabled: false }]),
     { type: 'separator' },
+    { label: 'Download Links from Clipboard', accelerator: 'Shift+CmdOrCtrl+L', click: () => downloadClipboardLinks(w) },
     { label: 'Open Downloads Folder', click: () => shell.openPath(app.getPath('downloads')) },
     { label: 'Clear Finished Downloads', enabled: mine.some((d) => !d.item), click: () => { downloads = downloads.filter((d) => d.ses !== w.ses || d.item); sendDownloads(); } },
   ]).popup({ window: w.win, x: Math.round(at?.x ?? 100), y: Math.round(at?.y ?? 80) });
+}
+// Download Links from Clipboard, like a download manager's link grabber: every http(s) link copied (from another browser,
+// a chat, a text file) downloads in this window's session, so a private window's downloads stay private.
+// The requests carry Bastion's cookies, not another browser's, so a link that needs that browser's sign-in fails here.
+const clipboardLinks = (text) => [...new Set(text.match(/https?:\/\/[^\s"'<>]+/gi) || [])];
+async function downloadClipboardLinks(w) {
+  const links = clipboardLinks(await clipboard.readText()); // Electron's clipboard reads are async
+  if (!live(w)) return;
+  if (!links.length) return showToast(w, 'No download links on the clipboard');
+  if (links.length > 5 && !ask(w, `Download ${links.length} links?`, links.slice(0, 5).join('\n') + '\n…', 'Download')) return;
+  for (const u of links) w.ses.downloadURL(u);
+  showToast(w, links.length === 1 ? 'Downloading 1 link' : `Downloading ${links.length} links`);
 }
 function resumeDownload(d) {
   if (d.state !== 'interrupted' || !d.dl?.canResume()) return;
@@ -2676,6 +2706,20 @@ function resumeDownload(d) {
   d.state = 'progressing';
   d.dl.resume();
   sendDownloads();
+}
+// Resume from Copied Link: a failed download (its link expired, say) carries on from the bytes already in its file,
+// fetched from a new link to the same file. The server is asked for the rest only if the file is unchanged
+// (its ETag / Last-Modified); a different file, or a server that can't send part of one, starts over from zero.
+const resuming = new Map(); // path -> download entry, until will-download picks the new item up
+const copiedLink = async () => { const t = (await clipboard.readText()).trim(); return /^https?:\/\/\S+$/i.test(t) ? t : ''; };
+function resumeFromLink(d, url) {
+  const old = d.dl;
+  if (d.state !== 'interrupted' || !old || !fs.existsSync(d.path)) return;
+  resuming.set(d.path, d);
+  d.ses.createInterruptedDownload({
+    path: d.path, urlChain: [url], offset: fs.statSync(d.path).size, length: d.total || 0,
+    lastModified: old.getLastModifiedTime(), eTag: old.getETag(), startTime: old.getStartTime(),
+  });
 }
 // After sleep the network takes a moment to come back; then pick up whatever sleep cut off (tried twice).
 function resumeAfterWake() {
