@@ -976,6 +976,7 @@ function createOverlay(w, file) {
 function createSuggestView(w) {
   w.suggestView = createOverlay(w, 'suggest.html');
   w.editView = createOverlay(w, 'bookmark-edit.html');
+  w.dlView = createOverlay(w, 'dl-address.html');
   w.toastView = createOverlay(w, 'toast.html');
   w.tabSearchView = createOverlay(w, 'tabsearch.html');
   w.tabSearchView.webContents.on('blur', () => { w.tabSearchHidden = Date.now(); hideView(w, w.tabSearchView); }); // click elsewhere closes it
@@ -1071,6 +1072,7 @@ function hideView(w, view) {
 function hideOverlays(w) {
   showSuggestions(w, null);
   hideView(w, w.editView);
+  hideView(w, w.dlView);
 }
 
 // Bookmark editor popover, shown under the star after bookmarking.
@@ -1505,6 +1507,8 @@ const commands = {
   },
   editBookmark: ({ url, title, folder }, w) => { hideView(w, w.editView); applyBookmarks(B.editBookmark(bmState(), url, title, folder)); },
   closeEditor: (_, w) => hideView(w, w.editView),
+  downloadAddresses: (text, w) => { hideView(w, w.dlView); downloadAddresses(w, String(text || '')); },
+  closeDownloadPanel: (_, w) => hideView(w, w.dlView),
   profileMenu: (at, w) => Menu.buildFromTemplate(profileItems(() => w)).popup({ window: w.win, x: Math.round(at?.x ?? 100), y: Math.round(at?.y ?? 80) }),
   editProfile: ({ title, folder } = {}, w) => {
     hideView(w, w.editView);
@@ -1756,7 +1760,7 @@ function reloadKeepingPanel(w) {
 }
 // Only a window's own UI and overlays may send commands, and they act on that window.
 ipcMain.on('cmd', (e, name, arg) => {
-  const w = [...windows].find((x) => live(x) && [x.win.webContents, x.suggestView?.webContents, x.editView?.webContents, x.toastView?.webContents, x.tabSearchView?.webContents].includes(e.sender));
+  const w = [...windows].find((x) => live(x) && [x.win.webContents, x.suggestView?.webContents, x.editView?.webContents, x.dlView?.webContents, x.toastView?.webContents, x.tabSearchView?.webContents].includes(e.sender));
   if (w) commands[name]?.(arg, w);
 });
 
@@ -1860,7 +1864,7 @@ function fileItems(getW) {
     { label: 'Reopen All Closed Tabs', accelerator: 'Alt+Shift+CmdOrCtrl+T', click: run('reopenAllTabs') },
     { label: 'Clear Closed Tabs…', accelerator: 'Ctrl+Alt+Shift+CmdOrCtrl+T', click: run('clearClosedTabs') },
     { label: 'Downloads', accelerator: 'Alt+CmdOrCtrl+L', click: () => showActiveDownloadsMenu(getW()) },
-    { label: 'Download Links from Clipboard', accelerator: 'Shift+CmdOrCtrl+L', click: () => downloadClipboardLinks(getW()) },
+    { label: 'Download Addresses…', accelerator: 'Shift+CmdOrCtrl+L', click: () => showDownloadPanel(getW()) },
     { label: 'Passwords & Autofill', accelerator: 'Alt+CmdOrCtrl+P', click: () => { const w = getW(); if (w && w.panel !== 'passwords') commands.togglePanel('passwords', w); } },
     { label: 'Open Location', accelerator: 'CmdOrCtrl+L', click: () => { const w = getW(); if (!w) return; w.win.webContents.focus(); w.win.webContents.send('focus-url'); } },
   ];
@@ -2189,7 +2193,7 @@ function createWindow(saved = {}, empty = false, kind = 'normal') {
   w.win.on('closed', () => {
     windows.delete(w);
     for (const t of w.tabs.values()) t.view.webContents.close(); // stop its pages, sound included
-    for (const v of [w.suggestView, w.editView, w.toastView, w.tabSearchView]) v?.webContents.close();
+    for (const v of [w.suggestView, w.editView, w.dlView, w.toastView, w.tabSearchView]) v?.webContents.close();
     w.tabs.clear();
     if (toastOffer?.w === w) { clearTimeout(toastTimer); toastOffer = null; }
     if (lastW === w) lastW = [...windows].pop() || null;
@@ -2621,7 +2625,7 @@ function watchDownloads(s) {
   if (watchedSessions.has(s)) return;
   watchedSessions.add(s);
   s.on('will-download', (_, item) => {
-    let d = resuming.get(item.getSavePath()); // Resume from Copied Link: the same entry carries on, in the same file
+    let d = resuming.get(item.getSavePath()); // Resume from Copied Address: the same entry carries on, in the same file
     if (d) {
       resuming.delete(d.path);
       Object.assign(d, { item, dl: item, state: 'progressing' });
@@ -2678,13 +2682,13 @@ function downloadStatus(d) {
 // ⌥⌘L or the download button: Save PDF when the tab shows one, then the downloads, newest first; a finished file
 // opens on click, a running one offers Pause / Cancel.
 async function showDownloadsMenu(w, at) {
-  const copied = await copiedLink();
+  const copied = await copiedAddress();
   if (!live(w)) return;
   const mine = downloads.filter((d) => d.ses === w.ses).reverse();
   const items = mine.map((d) => {
     const label = `${d.name}  —  ${downloadStatus(d)}`;
     const there = d.state === 'completed' && fs.existsSync(d.path);
-    const copyLink = { label: 'Copy Download Link', enabled: /^https?:/i.test(d.url || ''), click: () => clipboard.writeText(d.url) };
+    const copyLink = { label: 'Copy Download Address', enabled: /^https?:/i.test(d.url || ''), click: () => clipboard.writeText(d.url) };
     if (d.item) return { label, submenu: [
       d.item.isPaused() ? { label: 'Resume', click: () => d.item?.canResume() && d.item.resume() } : { label: 'Pause', click: () => d.item?.pause() },
       { label: 'Cancel', click: () => d.item?.cancel() },
@@ -2693,7 +2697,7 @@ async function showDownloadsMenu(w, at) {
     ] };
     if (d.state === 'interrupted' && d.dl) return { label, submenu: [
       { label: 'Resume', enabled: d.dl.canResume(), click: () => resumeDownload(d) },
-      { label: 'Resume from Copied Link', enabled: !!copied && fs.existsSync(d.path), click: () => resumeFromLink(d, copied) },
+      { label: 'Resume from Copied Address', enabled: !!copied && fs.existsSync(d.path), click: () => resumeFromAddress(d, copied) },
       { type: 'separator' },
       copyLink,
       { label: 'Remove from List', click: () => { downloads = downloads.filter((x) => x !== d); sendDownloads(); } },
@@ -2711,22 +2715,36 @@ async function showDownloadsMenu(w, at) {
     ...(pdf ? [{ label: 'Save PDF to Downloads', click: () => pdf.isDestroyed() || pdf.downloadURL(pdf.getURL()) }, { type: 'separator' }] : []),
     ...(items.length ? items : [{ label: 'No downloads', enabled: false }]),
     { type: 'separator' },
-    { label: 'Download Links from Clipboard', accelerator: 'Shift+CmdOrCtrl+L', click: () => downloadClipboardLinks(w) },
+    { label: 'Download Addresses…', accelerator: 'Shift+CmdOrCtrl+L', click: () => showDownloadPanel(w) },
     { label: 'Open Downloads Folder', click: () => shell.openPath(app.getPath('downloads')) },
     { label: 'Clear Finished Downloads', enabled: mine.some((d) => !d.item), click: () => { downloads = downloads.filter((d) => d.ses !== w.ses || d.item); sendDownloads(); } },
   ]).popup({ window: w.win, x: Math.round(at?.x ?? 100), y: Math.round(at?.y ?? 80) });
 }
-// Download Links from Clipboard, like a download manager's link grabber: every http(s) link copied (from another browser,
-// a chat, a text file) downloads in this window's session, so a private window's downloads stay private.
-// The requests carry Bastion's cookies, not another browser's, so a link that needs that browser's sign-in fails here.
-const clipboardLinks = (text) => [...new Set(text.match(/https?:\/\/[^\s"'<>]+/gi) || [])];
-async function downloadClipboardLinks(w) {
-  const links = clipboardLinks(await clipboard.readText()); // Electron's clipboard reads are async
+// Download Addresses (⇧⌘L), like a download manager's link grabber: a panel under the toolbar takes one or more
+// addresses, pasted from another browser, a chat or a text file, filled in from the clipboard when it holds some.
+// Each http(s) address downloads in this window's session, so a private window's downloads stay private.
+// The requests carry Bastion's cookies, not another browser's, so an address that needs that browser's sign-in fails here.
+const DL_W = 380;
+const DL_H = 236; // must fit ui/dl-address.html
+const addressesIn = (text) => [...new Set(text.match(/https?:\/\/[^\s"'<>]+/gi) || [])];
+async function showDownloadPanel(w) {
+  const text = addressesIn(await clipboard.readText()).join('\n'); // Electron's clipboard reads are async
   if (!live(w)) return;
-  if (!links.length) return showToast(w, 'No download links on the clipboard');
-  if (links.length > 5 && !ask(w, `Download ${links.length} links?`, links.slice(0, 5).join('\n') + '\n…', 'Download')) return;
-  for (const u of links) w.ses.downloadURL(u);
-  showToast(w, links.length === 1 ? 'Downloading 1 link' : `Downloading ${links.length} links`);
+  hideOverlays(w);
+  const [width] = w.win.getContentSize();
+  w.win.contentView.addChildView(w.dlView);
+  w.dlView.setBounds({ x: Math.max(8, Math.round((width - DL_W) / 2)), y: uiTop() - 4, width: DL_W, height: DL_H });
+  w.dlView.webContents.send('edit', { text });
+  w.dlView.setVisible(true);
+  w.dlView.webContents.focus();
+}
+function downloadAddresses(w, text) {
+  if (!live(w)) return;
+  const addresses = addressesIn(text);
+  if (!addresses.length) return showToast(w, 'No download addresses found');
+  if (addresses.length > 5 && !ask(w, `Download ${addresses.length} addresses?`, addresses.slice(0, 5).join('\n') + '\n…', 'Download')) return;
+  for (const u of addresses) w.ses.downloadURL(u);
+  showToast(w, addresses.length === 1 ? 'Downloading 1 address' : `Downloading ${addresses.length} addresses`);
 }
 function resumeDownload(d) {
   if (d.state !== 'interrupted' || !d.dl?.canResume()) return;
@@ -2735,12 +2753,12 @@ function resumeDownload(d) {
   d.dl.resume();
   sendDownloads();
 }
-// Resume from Copied Link: a failed download (its link expired, say) carries on from the bytes already in its file,
-// fetched from a new link to the same file. The server is asked for the rest only if the file is unchanged
+// Resume from Copied Address: a failed download (its address expired, say) carries on from the bytes already in its file,
+// fetched from a new address for the same file. The server is asked for the rest only if the file is unchanged
 // (its ETag / Last-Modified); a different file, or a server that can't send part of one, starts over from zero.
 const resuming = new Map(); // path -> download entry, until will-download picks the new item up
-const copiedLink = async () => { const t = (await clipboard.readText()).trim(); return /^https?:\/\/\S+$/i.test(t) ? t : ''; };
-function resumeFromLink(d, url) {
+const copiedAddress = async () => { const t = (await clipboard.readText()).trim(); return /^https?:\/\/\S+$/i.test(t) ? t : ''; };
+function resumeFromAddress(d, url) {
   const old = d.dl;
   if (d.state !== 'interrupted' || !old || !fs.existsSync(d.path)) return;
   resuming.set(d.path, d);
