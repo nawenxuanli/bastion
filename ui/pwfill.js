@@ -90,7 +90,8 @@ const { ipcRenderer } = require('electron');
     const lower = 'abcdefghijkmnopqrstuvwxyz', upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ', digits = '23456789';
     const all = lower + upper + digits;
     const dashes = !(maxLength > 0 && maxLength < 19);
-    const length = dashes ? 16 : Math.max(8, maxLength);
+    if (!dashes && maxLength < 8) return ''; // too short a limit for a strong password: offer none
+    const length = dashes ? 16 : maxLength;
     for (;;) {
       const r = crypto.getRandomValues(new Uint32Array(length));
       const chars = [...r].map((n) => all[n % all.length]); // 2^32 % 57: bias under one in 75 million
@@ -220,6 +221,7 @@ const { ipcRenderer } = require('electron');
     if (!fields.length) return;
     const max = Math.min(...fields.map((el) => (el.maxLength > 0 ? el.maxLength : Infinity)));
     const password = strongPassword(Number.isFinite(max) ? max : 0);
+    if (!password) return;
     for (const el of fields) setValue(el, password);
     lastSent = '';
     typedPw = { pw: fields[0], user: userField(fields[0])?.value || '', password };
