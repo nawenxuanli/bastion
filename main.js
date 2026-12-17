@@ -472,6 +472,30 @@ function snapshot(w) {
 
 // `restore` = { entries, index } brings back a tab's back/forward history.
 // `lazy`: add it in the background and load only when first shown.
+// Sign-in, payment and connect-your-account popups (window.open with a size, or a blank one the page fills in) open as
+// real popup windows, so the page keeps its link to them (window.open's result, window.opener, postMessage) and the
+// sign-in can finish. Any other new window opens as a tab. A popup has no toolbar, so its title names the site it shows,
+// and a fake sign-in page can't pass for the real one. It shares the tab's session (private and Tor stay private).
+// shortcut: popups get Guard's request blocking but not its in-page fingerprinting protection or permission prompts
+// (those look for a tab); give popups a tab-like record if a site needs either.
+const POPUP_URL = /^(https?:|about:blank$)/;
+function watchPopup(win, tab) {
+  const pc = win.webContents;
+  if (tab.w.kind === 'tor') pc.setWebRTCIPHandlingPolicy('disable_non_proxied_udp'); // WebRTC must not reveal the real IP
+  const label = () => { if (!win.isDestroyed()) win.setTitle([hostOf(pc.getURL()) || 'Popup', pc.getTitle()].filter(Boolean).join(' — ')); };
+  pc.on('page-title-updated', (e) => { e.preventDefault(); label(); });
+  pc.on('did-navigate', label);
+  pc.on('did-navigate-in-page', label);
+  pc.setWindowOpenHandler(({ url, disposition }) => {
+    if (disposition === 'new-window' && POPUP_URL.test(url)) return { action: 'allow' };
+    const w = live(tab.w) ? tab.w : frontWindow();
+    if (w && /^https?:/.test(url)) createTab(w, url);
+    return { action: 'deny' };
+  });
+  pc.on('did-create-window', (child) => watchPopup(child, tab));
+}
+// Popups of a private or Tor session close with it, before its data is wiped.
+const closePopupsOf = (s) => { for (const b of BrowserWindow.getAllWindows()) if (b.webContents.session === s && ![...windows].some((w) => w.win === b)) b.close(); };
 function createTab(w, url, restore, lazy) {
   // nodeIntegrationInSubFrames only runs the session's preloads (autofill, cosmetic filtering) in iframes too; sandboxed, they get no Node.
   const view = new WebContentsView({ webPreferences: { session: w.ses, sandbox: true, contextIsolation: true, nodeIntegrationInSubFrames: true } });
@@ -484,7 +508,12 @@ function createTab(w, url, restore, lazy) {
   w.tabs.set(wc.id, tab);
 
   // Handlers use tab.w, not w: the tab can move to another window.
-  wc.setWindowOpenHandler(({ url }) => { createTab(tab.w, offlineYouTube(tab, url) || url); return { action: 'deny' }; });
+  wc.setWindowOpenHandler(({ url, disposition }) => {
+    if (disposition === 'new-window' && POPUP_URL.test(url)) return { action: 'allow' }; // a sign-in popup: see watchPopup
+    createTab(tab.w, offlineYouTube(tab, url) || url);
+    return { action: 'deny' };
+  });
+  wc.on('did-create-window', (win) => watchPopup(win, tab));
   wc.on('focus', () => hideOverlays(tab.w)); // clicking into the page closes overlays
   // HTML fullscreen (a video's fullscreen button): Electron makes the window fullscreen; the page covers the tabs and toolbar
   // (from the permission request: see watchFullscreen) until it leaves.
@@ -2844,6 +2873,7 @@ function endPrivate(kind) {
   const s = sessionFor(kind);
   for (const d of downloads) if (d.ses === s) d.item?.cancel(); // like Chrome: a private download stops with its windows
   downloads = downloads.filter((d) => d.ses !== s);
+  closePopupsOf(s);
   s.clearStorageData().catch(() => {});
   s.clearCache().catch(() => {});
   s.clearAuthCache().catch(() => {});
@@ -2962,6 +2992,7 @@ async function newTorIdentity(from) {
   }
   stopTor();
   const s = sessionFor('tor');
+  closePopupsOf(s);
   await Promise.all([s.clearStorageData(), s.clearCache(), s.clearAuthCache(), s.closeAllConnections()].map((p) => p.catch(() => {})));
   try { await startTor(); } catch (e) { console.error('Tor failed to start:', e); }
   createWindow({ bounds }, false, 'tor');
