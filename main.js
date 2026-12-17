@@ -10,6 +10,15 @@ const { ElectronBlocker, Request, adsAndTrackingLists } = require('@ghostery/adb
 const { getDomain } = require('tldts-experimental');
 const { rankSuggestions } = require('./suggest');
 const B = require('./bookmarks');
+// Saved data: written whole to a .tmp file, then renamed over the old one, so a crash or full disk mid-write never
+// leaves half a file. A file that's there but can't be read is set aside as .bad-<time>, so saving the empty fallback
+// afterwards never overwrites what's left of it.
+const writeJson = (file, data) => { fs.writeFileSync(`${file}.tmp`, JSON.stringify(data)); fs.renameSync(`${file}.tmp`, file); };
+function loadJson(file, fallback) {
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch { return fallback; } // not there yet
+  try { return JSON.parse(text); } catch { try { fs.renameSync(file, `${file}.bad-${Date.now()}`); } catch {} return fallback; }
+}
 
 // ---------- profiles ----------
 // Each profile runs as its own Bastion process with its own data folder, so history, bookmarks, cookies, passwords and settings never mix.
@@ -27,13 +36,14 @@ const profilesFile = path.join(BASE_DATA, 'profiles.json');
 const profileDir = (id) => (id === 'default' ? BASE_DATA : path.join(BASE_DATA, 'Profiles', id));
 function profiles() { // read fresh each time: other profiles' processes add and delete too
   let list = [];
-  try { list = JSON.parse(fs.readFileSync(profilesFile, 'utf8')).filter((p) => PROFILE_ID.test(p?.id) && p.name); } catch {}
+  const saved = loadJson(profilesFile, []);
+  if (Array.isArray(saved)) list = saved.filter((p) => PROFILE_ID.test(p?.id) && p.name);
   if (!list.some((p) => p.id === 'default')) list.unshift({ id: 'default', name: 'Person 1', color: PROFILE_COLORS.Orange });
   return list;
 }
 let myProfile = null; // this process's own entry, cached: the toolbar asks on every state update
 const thisProfile = () => (myProfile ||= profiles().find((p) => p.id === PROFILE) || { id: PROFILE, name: 'Profile', color: PROFILE_COLORS.Grey });
-const saveProfiles = (list) => { fs.writeFileSync(profilesFile, JSON.stringify(list)); myProfile = null; };
+const saveProfiles = (list) => { writeJson(profilesFile, list); myProfile = null; };
 
 const UI_HEIGHT = 84; // tab strip + toolbar, must match ui/style.css
 const TOOLBAR_HEIGHT = 44; // the toolbar alone: with vertical tabs there's no tab strip above it
@@ -72,18 +82,18 @@ const allTabs = () => [...windows].flatMap((w) => [...w.tabs]);
 // ---------- persisted shields state ----------
 const storePath = () => path.join(app.getPath('userData'), 'shields.json');
 let store = { ytPlayer: true, ytRate: 1, updateChecks: true, totalBlocked: 0, allowlist: [], showBar: true, verticalTabs: false, tabsCollapsed: false, wallpaper: 'scene:rampart', shieldDefaults: {}, sites: {} };
-const loadStore = () => { try { store = { ...store, ...JSON.parse(fs.readFileSync(storePath(), 'utf8')) }; } catch {} };
-const saveStore = () => fs.writeFileSync(storePath(), JSON.stringify(store));
+const loadStore = () => { store = { ...store, ...loadJson(storePath(), {}) }; };
+const saveStore = () => writeJson(storePath(), store);
 
 // ---------- bookmarks & history ----------
 const HISTORY_LIMIT = 5000;
 const dataFile = (name) => path.join(app.getPath('userData'), name);
-const readJson = (name) => { try { return JSON.parse(fs.readFileSync(dataFile(name), 'utf8')); } catch { return []; } };
+const readJson = (name) => loadJson(dataFile(name), []);
 let bookmarks = []; // [{ url, title, added, folder }], folder '' = top level; array order = display order
 let folders = []; // [{ id, name, parent }], parent '' = top level (see bookmarks.js)
 let history = []; // newest first: [{ url, title, time }]
-const saveBookmarks = () => fs.writeFileSync(dataFile('bookmarks.json'), JSON.stringify(bookmarks));
-const saveFolders = () => fs.writeFileSync(dataFile('folders.json'), JSON.stringify(folders));
+const saveBookmarks = () => writeJson(dataFile('bookmarks.json'), bookmarks);
+const saveFolders = () => writeJson(dataFile('folders.json'), folders);
 // Apply a bookmarks.js result, persist it and refresh the UI.
 function applyBookmarks(next) {
   if (next.bookmarks === bookmarks && next.folders === folders) return;
@@ -97,10 +107,10 @@ function applyBookmarks(next) {
   for (const [, t] of allTabs()) if (isNewTab(t.view.webContents.getURL())) t.view.webContents.executeJavaScript(`renderTiles(${newTabQuery().bm})`).catch(() => {});
 }
 const bmState = () => ({ bookmarks, folders });
-const saveHistory = () => fs.writeFileSync(dataFile('history.json'), JSON.stringify(history));
+const saveHistory = () => writeJson(dataFile('history.json'), history);
 let historyTimer;
-const saveClosedTabs = () => { fs.writeFileSync(dataFile('closed-tabs.json'), JSON.stringify(closedTabs)); buildMenu(); }; // menu lists them
-const saveClosedWindows = () => { fs.writeFileSync(dataFile('closed-windows.json'), JSON.stringify(closedWindows)); buildMenu(); }; // menu lists them
+const saveClosedTabs = () => { writeJson(dataFile('closed-tabs.json'), closedTabs); buildMenu(); }; // menu lists them
+const saveClosedWindows = () => { writeJson(dataFile('closed-windows.json'), closedWindows); buildMenu(); }; // menu lists them
 const saveHistorySoon = () => { clearTimeout(historyTimer); historyTimer = setTimeout(saveHistory, 2000); };
 
 function recordVisit(url, title) {
@@ -114,7 +124,7 @@ function recordVisit(url, title) {
 // Favicons cached locally as data URLs (keyed by hostname), so lists never hit a site or a favicon service.
 let favicons = {};
 let faviconTimer;
-const saveFaviconsSoon = () => { clearTimeout(faviconTimer); faviconTimer = setTimeout(() => fs.writeFileSync(dataFile('favicons.json'), JSON.stringify(favicons)), 2000); };
+const saveFaviconsSoon = () => { clearTimeout(faviconTimer); faviconTimer = setTimeout(() => writeJson(dataFile('favicons.json'), favicons), 2000); };
 
 // shortcut: fetched once per host; a site that changes its icon keeps the old one until favicons.json is deleted.
 async function cacheFavicon(pageUrl, iconUrl) {
@@ -446,8 +456,7 @@ function saveSession() {
   if (!open.length) return; // after the last window closes, tabs are gone: keep what its close saved
   const saved = open.map(snapshot);
   const file = dataFile('session.json');
-  fs.writeFileSync(file + '.tmp', JSON.stringify({ windows: saved }));
-  fs.renameSync(file + '.tmp', file); // never leave a half-written file if we crash mid-save
+  writeJson(file, { windows: saved }); // never leave a half-written file if we crash mid-save
 }
 
 // A window's tabs (null = new-tab page), active tab and position, as saved in session.json and closed-windows.json.
@@ -2187,13 +2196,13 @@ const ADDRESS_KEYS = ['name', 'organization', 'street', 'city', 'state', 'zip', 
 const newId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 const seal = (s) => safeStorage.encryptString(s).toString('base64');
 const unseal = (enc) => { try { return safeStorage.decryptString(Buffer.from(enc, 'base64')); } catch { return null; } };
-const savePasswords = () => fs.writeFileSync(dataFile('passwords.json'), JSON.stringify(passwords));
+const savePasswords = () => writeJson(dataFile('passwords.json'), passwords);
 // An entry that couldn't be decrypted (Keychain refused) keeps its old `enc`, so saving never loses it.
 const sealAll = (list) => list.map(({ data, enc, ...e }) => ({ ...e, enc: data ? seal(JSON.stringify(data)) : enc }));
-const saveAutofill = () => fs.writeFileSync(dataFile('autofill.json'), JSON.stringify({ addresses: sealAll(addresses), cards: sealAll(cards) }));
+const saveAutofill = () => writeJson(dataFile('autofill.json'), { addresses: sealAll(addresses), cards: sealAll(cards) });
 function loadAutofill() {
   let f = {};
-  try { f = JSON.parse(fs.readFileSync(dataFile('autofill.json'), 'utf8')); } catch {}
+  f = loadJson(dataFile('autofill.json'), {}) || {};
   const open = (list) => (Array.isArray(list) ? list : []).map((e) => {
     try { return { ...e, data: JSON.parse(unseal(e.enc)) || null }; } catch { return { ...e, data: null }; }
   });
