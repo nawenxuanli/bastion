@@ -139,4 +139,5 @@ Privacy Notice, Licenses). See `PRIVACY.md` for every request Bastion makes, and
 - `main.js`: window, tabs, shields engine, menus
 - `suggest.js`: address bar suggestion ranking (test: `node suggest.test.js`)
 - `bookmarks.js`: bookmark and folder operations (test: `node bookmarks.test.js`)
+- `logins.js`: which sites a saved login may fill (test: `node logins.test.js`)
 - `ui/`: browser chrome (`index.html`, `style.css`, `app.js`, `preload.js`), new-tab page and reading mode (`reader.html`, `reader.js`, `reader.css`)

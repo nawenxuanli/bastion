@@ -10,6 +10,7 @@ const { ElectronBlocker, Request, adsAndTrackingLists } = require('@ghostery/adb
 const { getDomain } = require('tldts-experimental');
 const { rankSuggestions } = require('./suggest');
 const B = require('./bookmarks');
+const { related } = require('./logins');
 // Saved data: written whole to a .tmp file, then renamed over the old one, so a crash or full disk mid-write never
 // leaves half a file. A file that's there but can't be read is set aside as .bad-<time>, so saving the empty fallback
 // afterwards never overwrites what's left of it.
@@ -2212,17 +2213,6 @@ function loadAutofill() {
 const originOf = (u) => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.origin : ''; } catch { return ''; } };
 const reveal = (p) => unseal(p.enc);
 const hostLabel = (origin) => { try { return new URL(origin).host; } catch { return origin; } };
-// A login saved on a related address: with or without www., or a subdomain / parent domain of it (login.example.com
-// and example.com). An https login never goes to an http page. IP addresses and single names only match themselves.
-function related(saved, page) {
-  if (!saved || !page || saved === page) return false;
-  const s = new URL(saved), p = new URL(page);
-  if (s.protocol === 'https:' && p.protocol === 'http:') return false;
-  const a = s.hostname.replace(/^www\./, ''), b = p.hostname.replace(/^www\./, '');
-  if (a === b) return true;
-  const plain = (h) => h.includes('.') && !/^[\d.]+$/.test(h) && !h.includes(':');
-  return plain(a) && plain(b) && (a.endsWith('.' + b) || b.endsWith('.' + a));
-}
 const loginsFor = (url) => { const o = originOf(url); return o ? passwords.filter((p) => p.origin === o) : []; };
 const relatedFor = (url) => { const o = originOf(url); return o ? passwords.filter((p) => related(p.origin, o)) : []; };
 const usable = (list) => list.filter((e) => e.data);
