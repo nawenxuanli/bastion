@@ -2760,19 +2760,54 @@ function sessionFor(kind) {
 // A page asks for fullscreen just before the window would go fullscreen (enter-html-full-screen comes later): cover the
 // tabs now, and on macOS make the window non-fullscreenable for the moment, so Electron keeps the page fullscreen inside the
 // window (Esc still works) and coverScreen fills the screen instead. A window already in macOS fullscreen stays as it is.
-// Every permission is still granted, as with no handler.
+// Site permissions, like Chrome: harmless ones are granted, the ones that reach your camera, microphone, location, clipboard,
+// screen or other apps are asked for in a prompt (the answer kept for that site until Bastion quits, or until a private
+// session ends), and the rest are refused. Tor windows refuse those too, without asking: they'd identify you.
+const SITE_ALLOW = new Set(['fullscreen', 'pointerLock', 'keyboardLock', 'clipboard-sanitized-write', 'mediaKeySystem', 'speaker-selection']);
+const SITE_ASK = {
+  media: (d) => [d.mediaTypes?.includes('video') && 'your camera', d.mediaTypes?.includes('audio') && 'your microphone'].filter(Boolean).join(' and ') || 'your camera and microphone',
+  geolocation: () => 'your location',
+  notifications: () => 'show notifications',
+  'clipboard-read': () => 'see what you copy (read the clipboard)',
+  'display-capture': () => 'share your screen',
+  midiSysex: () => 'control your MIDI devices',
+  openExternal: (d) => `open ${d.externalURL ? `“${String(d.externalURL).split(':')[0]}:” links in another app` : 'another app'}`,
+};
+const siteAnswers = new WeakMap(); // session -> Map(`${origin} ${permission}` -> true | false | Promise while asking)
+const answersOf = (s) => siteAnswers.get(s) || siteAnswers.set(s, new Map()).get(s);
+// shortcut: a media answer covers camera and microphone together; ask per device if sites need finer control.
+function askSite(s, wc, permission, details) {
+  const t = tabOf(wc.id);
+  const origin = originOf(details.requestingUrl || wc.getURL());
+  if (!t || !origin || t.w.kind === 'tor') return Promise.resolve(false);
+  const key = `${origin} ${permission}`, answers = answersOf(s);
+  if (answers.has(key)) return Promise.resolve(answers.get(key));
+  const asking = dialog.showMessageBox(t.w.win, { type: 'question', message: `Allow ${hostLabel(origin)} to ${SITE_ASK[permission](details)}?`,
+    buttons: ['Allow', 'Don’t Allow'], defaultId: 1, cancelId: 1 }).then(({ response }) => response === 0, () => false)
+    .then((ok) => { answers.set(key, ok); return ok; });
+  answers.set(key, asking); // a second request while the prompt is up waits for the same answer
+  return asking;
+}
 const fullscreenWatched = new WeakSet();
 function watchFullscreen(s) {
   if (fullscreenWatched.has(s)) return s;
   fullscreenWatched.add(s);
-  s.setPermissionRequestHandler((wc, permission, cb) => {
+  s.setPermissionRequestHandler((wc, permission, cb, details) => {
     const t = permission === 'fullscreen' && tabOf(wc.id);
     if (t) {
       if (process.platform === 'darwin' && !t.w.win.isFullScreen() && !t.w.htmlFull) { t.w.videoCover = true; t.w.win.setFullScreenable(false); }
       startHtmlFull(t.w, wc.id);
       setTimeout(() => { if (t.w.htmlFull === wc.id && !t.w.htmlEntered) endHtmlFull(t.w); }, 2000); // asked but never went fullscreen
     }
-    cb(true);
+    if (SITE_ALLOW.has(permission)) return cb(true);
+    if (!SITE_ASK[permission]) return cb(false);
+    askSite(s, wc, permission, details || {}).then(cb);
+  });
+  // What pages see when they check first (Notification.permission, navigator.permissions): only what's really granted.
+  s.setPermissionCheckHandler((wc, permission, origin) => {
+    if (SITE_ALLOW.has(permission)) return true;
+    if (!SITE_ASK[permission] || !wc) return false;
+    return answersOf(s).get(`${originOf(origin) || origin} ${permission}`) === true;
   });
   return s;
 }
@@ -2822,6 +2857,7 @@ function endPrivate(kind) {
   s.clearStorageData().catch(() => {});
   s.clearCache().catch(() => {});
   s.clearAuthCache().catch(() => {});
+  siteAnswers.delete(s); // its permission answers go with it
   if (![...windows].some(isPrivate)) { privateAllow.clear(); privateSites.clear(); }
   if (kind === 'tor') stopTor();
 }
