@@ -1,10 +1,11 @@
 // Import: brings in bookmarks, history and passwords from other browsers (the file reading is in importers.js).
-const { dialog, shell, safeStorage } = require('electron');
+const { dialog, safeStorage, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const I = require('./importers');
 const S = require('./state');
 const Win = require('./windows');
+const Autofill = require('./autofill');
 const Main = require('./main');
 
 // Bookmarks go into a new "Imported from …" folder; history merges in, newest first (not in private windows' profiles,
@@ -56,13 +57,13 @@ async function importPasswords(w) {
   let added = 0, kept = 0;
   const now = Date.now();
   for (const l of logins) {
-    const origin = Main.originOf(l.url);
+    const origin = Autofill.originOf(l.url);
     if (!origin) continue;
     if (S.passwords.some((p) => p.origin === origin && p.username === l.username)) { kept++; continue; }
-    S.passwords.push({ id: Main.newId(), origin, username: l.username.slice(0, 500), enc: Main.seal(l.password.slice(0, 1000)), created: now, used: 0 });
+    S.passwords.push({ id: Autofill.newId(), origin, username: l.username.slice(0, 500), enc: Autofill.seal(l.password.slice(0, 1000)), created: now, used: 0 });
     added++;
   }
-  if (added) { Main.savePasswords(); Main.sendLists(); Main.sendState(); }
+  if (added) { Autofill.savePasswords(); Main.sendLists(); Main.sendState(); }
   const { response } = await dialog.showMessageBox(parent, { type: 'info', buttons: ['Move CSV to Trash', 'Keep It'], defaultId: 0, cancelId: 1,
     message: `Imported ${added.toLocaleString()} password${added === 1 ? '' : 's'}.`,
     detail: `${kept ? `${kept.toLocaleString()} ${kept === 1 ? 'was' : 'were'} already saved and left as they are. ` : ''}The CSV file holds your passwords in plain text, so anyone who opens it can read them. Move it to the Trash, then empty the Trash.` });
