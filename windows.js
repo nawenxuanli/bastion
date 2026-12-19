@@ -14,6 +14,7 @@ const placeWindowButtons = (w) => { if (process.platform === 'darwin' && live(w)
 const BAR_HEIGHT = 32; // bookmarks bar, must match ui/style.css
 const PANEL_WIDTH = 340; // shields panel, must match ui/style.css
 const NEWTAB = path.join(__dirname, 'ui', 'newtab.html');
+const isNewTab = (u) => u.startsWith('file:') && u.includes('newtab.html');
 const SEARCH = 'https://duckduckgo.com/?q=';
 const SUGGEST_ROW = 48; // row height + padding, must match ui/suggest.html
 const SUGGEST_PAD = 12;
@@ -38,6 +39,6 @@ function frontWindow() {
 }
 
 Object.assign(module.exports, {
-  uiTop, sideWidth, placeWindowButtons, BAR_HEIGHT, PANEL_WIDTH, NEWTAB, SEARCH, SUGGEST_ROW, SUGGEST_PAD, windows,
-  TOAST_W, TOAST_H, TOAST_MS, live, focusedW, tabOf, allTabs, frontWindow
+  uiTop, sideWidth, placeWindowButtons, BAR_HEIGHT, PANEL_WIDTH, NEWTAB, isNewTab, SEARCH, SUGGEST_ROW, SUGGEST_PAD,
+  windows, TOAST_W, TOAST_H, TOAST_MS, live, focusedW, tabOf, allTabs, frontWindow
 });

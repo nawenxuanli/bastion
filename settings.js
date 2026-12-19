@@ -4,6 +4,7 @@ const path = require('path');
 const S = require('./state');
 const Files = require('./files');
 const Win = require('./windows');
+const Guard = require('./guard');
 const Updater = require('./updater');
 const Import = require('./import');
 const Main = require('./main');
@@ -11,7 +12,7 @@ const Main = require('./main');
 // One place for the app-wide settings that also sit in menus and the Guard panel's "All sites". A change applies at once.
 const settingsState = () => ({
   isDefault: app.isDefaultProtocolClient('https'), canUpdate: !!Updater.UPDATE_REPO, updateChecks: S.store.updateChecks,
-  verticalTabs: S.store.verticalTabs, showBar: S.store.showBar, ytPlayer: S.store.ytPlayer, shields: { ...Main.SHIELD_DEFAULTS, ...S.store.shieldDefaults },
+  verticalTabs: S.store.verticalTabs, showBar: S.store.showBar, ytPlayer: S.store.ytPlayer, shields: { ...Guard.SHIELD_DEFAULTS, ...S.store.shieldDefaults },
 });
 const sendSettings = () => { if (S.settingsWin && !S.settingsWin.isDestroyed()) S.settingsWin.webContents.send('edit', settingsState()); };
 function showSettings() {
@@ -39,7 +40,7 @@ const settingsCommands = {
     sendSettings();
   },
   setShield: ({ key, value } = {}) => {
-    if (!(key in Main.SHIELD_DEFAULTS) || typeof value !== typeof Main.SHIELD_DEFAULTS[key]) return;
+    if (!(key in Guard.SHIELD_DEFAULTS) || typeof value !== typeof Guard.SHIELD_DEFAULTS[key]) return;
     if ({ ads: ['aggressive', 'standard', 'allow'], cookies: ['cross', 'all', 'allow'] }[key]?.includes(value) === false) return;
     S.store.shieldDefaults = { ...S.store.shieldDefaults, [key]: value };
     Files.saveStore();
