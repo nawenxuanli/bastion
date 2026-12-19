@@ -14,19 +14,11 @@ const { related } = require('./logins');
 const { errorText, renderError } = require('./errorpage');
 const Boot = require('./boot');
 const S = require('./state');
+const Files = require('./files');
 const Player = require('./player');
 const Updater = require('./updater');
 const Settings = require('./settings');
 const Import = require('./import');
-// Saved data: written whole to a .tmp file, then renamed over the old one, so a crash or full disk mid-write never
-// leaves half a file. A file that's there but can't be read is set aside as .bad-<time>, so saving the empty fallback
-// afterwards never overwrites what's left of it.
-const writeJson = (file, data) => { fs.writeFileSync(`${file}.tmp`, JSON.stringify(data)); fs.renameSync(`${file}.tmp`, file); };
-function loadJson(file, fallback) {
-  let text;
-  try { text = fs.readFileSync(file, 'utf8'); } catch { return fallback; } // not there yet
-  try { return JSON.parse(text); } catch { try { fs.renameSync(file, `${file}.bad-${Date.now()}`); } catch {} return fallback; }
-}
 
 // ---------- profiles ----------
 const PROFILE_COLORS = { Orange: '#e0561a', Blue: '#3b7ddd', Green: '#2e9e6a', Purple: '#8a5cd8', Pink: '#d64f8c', Teal: '#1f9aa5', Yellow: '#b8900f', Grey: '#6f7179' };
@@ -34,14 +26,14 @@ const profilesFile = path.join(Boot.BASE_DATA, 'profiles.json');
 const profileDir = (id) => (id === 'default' ? Boot.BASE_DATA : path.join(Boot.BASE_DATA, 'Profiles', id));
 function profiles() { // read fresh each time: other profiles' processes add and delete too
   let list = [];
-  const saved = loadJson(profilesFile, []);
+  const saved = Files.loadJson(profilesFile, []);
   if (Array.isArray(saved)) list = saved.filter((p) => Boot.PROFILE_ID.test(p?.id) && p.name);
   if (!list.some((p) => p.id === 'default')) list.unshift({ id: 'default', name: 'Person 1', color: PROFILE_COLORS.Orange });
   return list;
 }
 let myProfile = null; // this process's own entry, cached: the toolbar asks on every state update
 const thisProfile = () => (myProfile ||= profiles().find((p) => p.id === Boot.PROFILE) || { id: Boot.PROFILE, name: 'Profile', color: PROFILE_COLORS.Grey });
-const saveProfiles = (list) => { writeJson(profilesFile, list); myProfile = null; };
+const saveProfiles = (list) => { Files.writeJson(profilesFile, list); myProfile = null; };
 
 const UI_HEIGHT = 84; // tab strip + toolbar, must match ui/style.css
 const TOOLBAR_HEIGHT = 44; // the toolbar alone: with vertical tabs there's no tab strip above it
@@ -69,17 +61,10 @@ const focusedW = () => [...windows].find((w) => w.win === BrowserWindow.getFocus
 const tabOf = (id) => { for (const w of windows) if (w.tabs.has(id)) return w.tabs.get(id); };
 const allTabs = () => [...windows].flatMap((w) => [...w.tabs]);
 
-// ---------- persisted shields state ----------
-const storePath = () => path.join(app.getPath('userData'), 'shields.json');
-const loadStore = () => { S.store = { ...S.store, ...loadJson(storePath(), {}) }; };
-const saveStore = () => writeJson(storePath(), S.store);
-
 // ---------- bookmarks & history ----------
 const HISTORY_LIMIT = 5000;
-const dataFile = (name) => path.join(app.getPath('userData'), name);
-const readJson = (name) => loadJson(dataFile(name), []);
-const saveBookmarks = () => writeJson(dataFile('bookmarks.json'), S.bookmarks);
-const saveFolders = () => writeJson(dataFile('folders.json'), S.folders);
+const saveBookmarks = () => Files.writeJson(Files.dataFile('bookmarks.json'), S.bookmarks);
+const saveFolders = () => Files.writeJson(Files.dataFile('folders.json'), S.folders);
 // Apply a bookmarks.js result, persist it and refresh the UI.
 function applyBookmarks(next) {
   if (next.bookmarks === S.bookmarks && next.folders === S.folders) return;
@@ -93,10 +78,10 @@ function applyBookmarks(next) {
   for (const [, t] of allTabs()) if (isNewTab(t.view.webContents.getURL())) t.view.webContents.executeJavaScript(`renderTiles(${newTabQuery().bm})`).catch(() => {});
 }
 const bmState = () => ({ bookmarks: S.bookmarks, folders: S.folders });
-const saveHistory = () => writeJson(dataFile('history.json'), S.history);
+const saveHistory = () => Files.writeJson(Files.dataFile('history.json'), S.history);
 let historyTimer;
-const saveClosedTabs = () => { writeJson(dataFile('closed-tabs.json'), S.closedTabs); buildMenu(); }; // menu lists them
-const saveClosedWindows = () => { writeJson(dataFile('closed-windows.json'), S.closedWindows); buildMenu(); }; // menu lists them
+const saveClosedTabs = () => { Files.writeJson(Files.dataFile('closed-tabs.json'), S.closedTabs); buildMenu(); }; // menu lists them
+const saveClosedWindows = () => { Files.writeJson(Files.dataFile('closed-windows.json'), S.closedWindows); buildMenu(); }; // menu lists them
 const saveHistorySoon = () => { clearTimeout(historyTimer); historyTimer = setTimeout(saveHistory, 2000); };
 
 function recordVisit(url, title) {
@@ -109,7 +94,7 @@ function recordVisit(url, title) {
 
 // Favicons cached locally as data URLs (keyed by hostname), so lists never hit a site or a favicon service.
 let faviconTimer;
-const saveFaviconsSoon = () => { clearTimeout(faviconTimer); faviconTimer = setTimeout(() => writeJson(dataFile('favicons.json'), S.favicons), 2000); };
+const saveFaviconsSoon = () => { clearTimeout(faviconTimer); faviconTimer = setTimeout(() => Files.writeJson(Files.dataFile('favicons.json'), S.favicons), 2000); };
 
 // shortcut: fetched once per host; a site that changes its icon keeps the old one until favicons.json is deleted.
 async function cacheFavicon(pageUrl, iconUrl) {
@@ -175,7 +160,7 @@ function wallpaperParam() {
 }
 function setWallpaper(wp) {
   S.store.wallpaper = wp;
-  saveStore();
+  Files.saveStore();
   buildMenu(); // the View menu's radio items
   const param = JSON.stringify(wallpaperParam());
   for (const w of windows) if (w.kind === 'normal') for (const t of w.tabs.values()) {
@@ -440,8 +425,8 @@ function saveSession() {
   const open = [...windows].filter((w) => live(w) && !isPrivate(w)); // private and Tor windows are never saved
   if (!open.length) return; // after the last window closes, tabs are gone: keep what its close saved
   const saved = open.map(snapshot);
-  const file = dataFile('session.json');
-  writeJson(file, { windows: saved }); // never leave a half-written file if we crash mid-save
+  const file = Files.dataFile('session.json');
+  Files.writeJson(file, { windows: saved }); // never leave a half-written file if we crash mid-save
 }
 
 // A window's tabs (null = new-tab page), active tab and position, as saved in session.json and closed-windows.json.
@@ -1518,10 +1503,10 @@ const commands = {
   },
   groupMenu: (g, w) => groupMenu(w, g),
   renameGroup: ({ id, name } = {}, w) => { const g = w.groups.get(id); if (g) { g.name = String(name ?? '').trim().slice(0, 40); sendState(w); } },
-  toggleBar: () => { S.store.showBar = !S.store.showBar; saveStore(); windows.forEach(layout); sendState(); },
+  toggleBar: () => { S.store.showBar = !S.store.showBar; Files.saveStore(); windows.forEach(layout); sendState(); },
   // Vertical tabs, and the sidebar collapsed to icons: for every window, remembered.
-  toggleVerticalTabs: () => { S.store.verticalTabs = !S.store.verticalTabs; saveStore(); windows.forEach((w) => { placeWindowButtons(w); layout(w); hideOverlays(w); }); sendState(); buildMenu(); },
-  toggleTabsCollapsed: () => { S.store.tabsCollapsed = !S.store.tabsCollapsed; saveStore(); windows.forEach(layout); sendState(); },
+  toggleVerticalTabs: () => { S.store.verticalTabs = !S.store.verticalTabs; Files.saveStore(); windows.forEach((w) => { placeWindowButtons(w); layout(w); hideOverlays(w); }); sendState(); buildMenu(); },
+  toggleTabsCollapsed: () => { S.store.tabsCollapsed = !S.store.tabsCollapsed; Files.saveStore(); windows.forEach(layout); sendState(); },
   togglePanel: (name = 'shields', w) => {
     w.panel = w.panel === name ? null : name;
     if (w.panel) w.win.webContents.focus(); // keys go to the panel (ui/app.js), not the page
@@ -1772,21 +1757,21 @@ const commands = {
       const next = Object.keys(own).length ? own : null;
       if (sites) { if (next) sites[host] = next; else delete sites[host]; } else if (next) privateSites.set(host, next); else privateSites.delete(host);
     }
-    saveStore();
+    Files.saveStore();
     reloadKeepingPanel(w);
   },
   resetShields: (_, w) => {
     const host = hostOf(active(w)?.getURL() || '');
     if (!host) return;
-    if (isPrivate(w)) privateSites.delete(host); else { delete S.store.sites[host]; saveStore(); }
+    if (isPrivate(w)) privateSites.delete(host); else { delete S.store.sites[host]; Files.saveStore(); }
     reloadKeepingPanel(w);
   },
   toggleShields: (_, w) => {
     const host = hostOf(active(w)?.getURL() || '');
     if (!host) return;
-    if (S.store.allowlist.includes(host)) { S.store.allowlist = S.store.allowlist.filter((h) => h !== host); saveStore(); }
+    if (S.store.allowlist.includes(host)) { S.store.allowlist = S.store.allowlist.filter((h) => h !== host); Files.saveStore(); }
     else if (isPrivate(w)) privateAllow.has(host) ? privateAllow.delete(host) : privateAllow.add(host); // forgotten with the private windows
-    else { S.store.allowlist = [...S.store.allowlist, host]; saveStore(); }
+    else { S.store.allowlist = [...S.store.allowlist, host]; Files.saveStore(); }
     reloadKeepingPanel(w);
   },
 };
@@ -1984,7 +1969,7 @@ function appItems(withServices) {
       : { label: 'Make Bastion Your Default Browser…', click: () => { app.setAsDefaultProtocolClient('http'); app.setAsDefaultProtocolClient('https'); } },
     ...(Updater.UPDATE_REPO ? [
       { label: 'Check for Updates…', click: () => Updater.checkForUpdates(true) },
-      { label: 'Check for Updates Automatically', type: 'checkbox', checked: S.store.updateChecks, click: (item) => { S.store.updateChecks = item.checked; saveStore(); } },
+      { label: 'Check for Updates Automatically', type: 'checkbox', checked: S.store.updateChecks, click: (item) => { S.store.updateChecks = item.checked; Files.saveStore(); } },
     ] : []),
     { type: 'separator' },
     ...(withServices ? [{ role: 'services' }, { type: 'separator' }] : []),
@@ -2058,7 +2043,7 @@ function viewItems(getW) {
     { label: 'Reading Mode', accelerator: 'CmdOrCtrl+Shift+R', click: run('reader') },
     { label: 'YouTube Videos', submenu: [ // store.ytPlayer: true = Bastion Player, 'ask' = ask each time, false = YouTube
       ...[['Open in Bastion Player', true], ['Ask Each Time', 'ask'], ['Open on YouTube', false]].map(([label, v]) => (
-        { label, type: 'radio', checked: S.store.ytPlayer === v, click: () => { S.store.ytPlayer = v; saveStore(); } })),
+        { label, type: 'radio', checked: S.store.ytPlayer === v, click: () => { S.store.ytPlayer = v; Files.saveStore(); } })),
     ] },
     { label: 'Vertical Tabs', type: 'checkbox', checked: S.store.verticalTabs, click: () => commands.toggleVerticalTabs() },
     { type: 'separator' },
@@ -2280,13 +2265,13 @@ const ADDRESS_KEYS = ['name', 'organization', 'street', 'city', 'state', 'zip', 
 const newId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 const seal = (s) => safeStorage.encryptString(s).toString('base64');
 const unseal = (enc) => { try { return safeStorage.decryptString(Buffer.from(enc, 'base64')); } catch { return null; } };
-const savePasswords = () => writeJson(dataFile('passwords.json'), S.passwords);
+const savePasswords = () => Files.writeJson(Files.dataFile('passwords.json'), S.passwords);
 // An entry that couldn't be decrypted (Keychain refused) keeps its old `enc`, so saving never loses it.
 const sealAll = (list) => list.map(({ data, enc, ...e }) => ({ ...e, enc: data ? seal(JSON.stringify(data)) : enc }));
-const saveAutofill = () => writeJson(dataFile('autofill.json'), { addresses: sealAll(S.addresses), cards: sealAll(S.cards) });
+const saveAutofill = () => Files.writeJson(Files.dataFile('autofill.json'), { addresses: sealAll(S.addresses), cards: sealAll(S.cards) });
 function loadAutofill() {
   let f = {};
-  f = loadJson(dataFile('autofill.json'), {}) || {};
+  f = Files.loadJson(Files.dataFile('autofill.json'), {}) || {};
   const open = (list) => (Array.isArray(list) ? list : []).map((e) => {
     try { return { ...e, data: JSON.parse(unseal(e.enc)) || null }; } catch { return { ...e, data: null }; }
   });
@@ -2550,8 +2535,8 @@ function showLoginsMenu(w, at) {
     { type: 'separator' },
     { label: 'Manage Passwords & Autofill…', click: () => { if (w.panel !== 'passwords') commands.togglePanel('passwords', w); } },
     ...(originOf(url) ? [(S.store.pwNever || []).includes(originOf(url))
-      ? { label: `Offer to Save Passwords on ${host}`, click: () => { S.store.pwNever = S.store.pwNever.filter((o) => o !== originOf(url)); saveStore(); } }
-      : { label: `Never Save Passwords on ${host}`, click: () => { S.store.pwNever = [...(S.store.pwNever || []), originOf(url)]; saveStore(); } }] : []),
+      ? { label: `Offer to Save Passwords on ${host}`, click: () => { S.store.pwNever = S.store.pwNever.filter((o) => o !== originOf(url)); Files.saveStore(); } }
+      : { label: `Never Save Passwords on ${host}`, click: () => { S.store.pwNever = [...(S.store.pwNever || []), originOf(url)]; Files.saveStore(); } }] : []),
   ]).popup({ window: w.win, x: Math.round(at?.x ?? 100), y: Math.round(at?.y ?? 80) });
 }
 const editEntry = (w, x) => { if (live(w)) w.win.webContents.send('af-edit', x); };
@@ -2998,7 +2983,7 @@ async function launchTor() {
   const bin = torBinary();
   if (!bin) return null;
   const port = await freePort();
-  const dir = dataFile('tor');
+  const dir = Files.dataFile('tor');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const proc = spawn(bin, [
     '--SocksPort', `127.0.0.1:${port}`,
@@ -3504,18 +3489,18 @@ async function showActiveModeMenu(w) {
 app.userAgentFallback = app.userAgentFallback.replace(/ (Electron|bastion-browser)\/\S+/g, '');
 
 app.whenReady().then(async () => {
-  loadStore();
-  S.bookmarks = readJson('bookmarks.json');
-  S.folders = B.migrateFolders(readJson('folders.json'));
-  S.history = readJson('history.json');
-  S.closedTabs = readJson('closed-tabs.json');
-  S.closedWindows = readJson('closed-windows.json');
-  S.favicons = { ...readJson('favicons.json') };
+  Files.loadStore();
+  S.bookmarks = Files.readJson('bookmarks.json');
+  S.folders = B.migrateFolders(Files.readJson('folders.json'));
+  S.history = Files.readJson('history.json');
+  S.closedTabs = Files.readJson('closed-tabs.json');
+  S.closedWindows = Files.readJson('closed-windows.json');
+  S.favicons = { ...Files.readJson('favicons.json') };
   S.ses = session.fromPartition('persist:browsing');
   watchDownloads(S.ses);
   Player.servePlayer(S.ses);
   watchPasswords(S.ses);
-  S.passwords = readJson('passwords.json');
+  S.passwords = Files.readJson('passwords.json');
   loadAutofill();
   setTimeout(Updater.autoUpdateCheck, 10e3); // after the windows are back
   setInterval(Updater.autoUpdateCheck, 864e5);
@@ -3523,7 +3508,7 @@ app.whenReady().then(async () => {
   try { await setupShields(); } catch (e) { console.error('Guard failed to load, browsing unprotected:', e); }
 
   buildMenu();
-  const lastSession = readJson('session.json');
+  const lastSession = Files.readJson('session.json');
   // Older versions saved one window as { active, tabs }.
   const saved = Array.isArray(lastSession.windows) ? lastSession.windows : Array.isArray(lastSession.tabs) ? [lastSession] : [];
   pruneArchives(lastSession, S.closedTabs, S.closedWindows);
@@ -3537,11 +3522,10 @@ app.whenReady().then(async () => {
 });
 
 // Save all windows before they start closing, so quitting brings every window back.
-app.on('before-quit', () => { saveSession(); S.quitting = true; saveStore(); saveHistory(); for (const d of S.downloads) d.item?.cancel(); }); // a cancelled download's partial file is deleted
+app.on('before-quit', () => { saveSession(); S.quitting = true; Files.saveStore(); saveHistory(); for (const d of S.downloads) d.item?.cancel(); }); // a cancelled download's partial file is deleted
 app.on('window-all-closed', () => app.quit());
 app.on('will-quit', stopTor);
 Object.assign(module.exports, {
-  live, saveStore, HISTORY_LIMIT, applyBookmarks, bmState, saveHistory, sendLists, SHIELD_DEFAULTS,
-  onBeforeSendHeaders, createTab, showToast, hideView, sendState, commands, buildMenu, newId, seal, savePasswords,
-  originOf, frontWindow
+  live, HISTORY_LIMIT, applyBookmarks, bmState, saveHistory, sendLists, SHIELD_DEFAULTS, onBeforeSendHeaders,
+  createTab, showToast, hideView, sendState, commands, buildMenu, newId, seal, savePasswords, originOf, frontWindow
 });
