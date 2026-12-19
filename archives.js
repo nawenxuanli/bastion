@@ -5,6 +5,7 @@ const { pathToFileURL, fileURLToPath } = require('url');
 const fs = require('fs');
 const { execFileSync } = require('child_process');
 const Win = require('./windows');
+const Tabs = require('./tabs');
 const Main = require('./main');
 
 // Chromium can't read Safari's .webarchive. Show its main page from a copy in Archives/, with the page's original address
@@ -53,7 +54,7 @@ function openWebarchive(file) {
       console.error('Could not read web archive:', file, e.message);
       return dialog.showMessageBox(Win.frontWindow().win, { type: 'warning', message: `Bastion can't open “${path.basename(file)}”.`, detail: 'The web archive is damaged or in a format Bastion doesn’t read.' });
     }
-    Main.createTab(Win.frontWindow(), pathToFileURL(page).href);
+    Tabs.createTab(Win.frontWindow(), pathToFileURL(page).href);
   });
 }
 // Every tab: while it shows an archive page, answer its requests for the archive's saved files (the debugger is attached

@@ -8,6 +8,7 @@ const Boot = require('./boot');
 const S = require('./state');
 const Files = require('./files');
 const Win = require('./windows');
+const Tabs = require('./tabs');
 const Main = require('./main');
 
 // New versions are published as GitHub releases of the repository named in package.json ("repository"). Bastion asks
@@ -47,7 +48,7 @@ async function checkForUpdates(asked) {
   const { response } = await dialog.showMessageBox({ type: 'info', message: `Bastion ${version} is available.`, detail: `You have version ${app.getVersion()}.`,
     buttons, defaultId: 0, cancelId: buttons.length - 1 });
   if (buttons[response] === 'Install and Restart') installUpdate(release, version);
-  else if (buttons[response] === 'Open Release Page' && /^https:\/\/github\.com\//.test(release.html_url || '')) { const w = Win.frontWindow(); if (w) Main.createTab(w, release.html_url); else shell.openExternal(release.html_url); }
+  else if (buttons[response] === 'Open Release Page' && /^https:\/\/github\.com\//.test(release.html_url || '')) { const w = Win.frontWindow(); if (w) Tabs.createTab(w, release.html_url); else shell.openExternal(release.html_url); }
   else { S.store.updateSkipped = version; Files.saveStore(); }
 }
 // Install and Restart: see update.js. Only for the packaged app, with the release key inside it, in a folder Bastion may
