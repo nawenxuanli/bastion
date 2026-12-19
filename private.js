@@ -7,6 +7,7 @@ const net = require('net');
 const S = require('./state');
 const Files = require('./files');
 const Win = require('./windows');
+const Autofill = require('./autofill');
 const Downloads = require('./downloads');
 const Player = require('./player');
 const Main = require('./main');
@@ -19,7 +20,7 @@ function sessionFor(kind) {
   if (kind === 'normal') return watchFullscreen(S.ses);
   const s = watchFullscreen(session.fromPartition(kind === 'tor' ? 'bastion-tor' : 'bastion-private'));
   Downloads.watchDownloads(s);
-  if (!Main.watchedPw.has(s)) { Main.watchedPw.add(s); Main.watchPasswords(s); }
+  if (!Autofill.watchedPw.has(s)) { Autofill.watchedPw.add(s); Autofill.watchPasswords(s); }
   if (S.shields && !shieldedSessions.has(s)) { shieldSession(s); shieldedSessions.add(s); }
   Player.servePlayer(s);
   return s;
@@ -45,11 +46,11 @@ const answersOf = (s) => siteAnswers.get(s) || siteAnswers.set(s, new Map()).get
 // shortcut: a media answer covers camera and microphone together; ask per device if sites need finer control.
 function askSite(s, wc, permission, details) {
   const t = Win.tabOf(wc.id);
-  const origin = Main.originOf(details.requestingUrl || wc.getURL());
+  const origin = Autofill.originOf(details.requestingUrl || wc.getURL());
   if (!t || !origin || t.w.kind === 'tor') return Promise.resolve(false);
   const key = `${origin} ${permission}`, answers = answersOf(s);
   if (answers.has(key)) return Promise.resolve(answers.get(key));
-  const asking = dialog.showMessageBox(t.w.win, { type: 'question', message: `Allow ${Main.hostLabel(origin)} to ${SITE_ASK[permission](details)}?`,
+  const asking = dialog.showMessageBox(t.w.win, { type: 'question', message: `Allow ${Autofill.hostLabel(origin)} to ${SITE_ASK[permission](details)}?`,
     buttons: ['Allow', 'Don’t Allow'], defaultId: 1, cancelId: 1 }).then(({ response }) => response === 0, () => false)
     .then((ok) => { answers.set(key, ok); return ok; });
   answers.set(key, asking); // a second request while the prompt is up waits for the same answer
@@ -74,7 +75,7 @@ function watchFullscreen(s) {
   s.setPermissionCheckHandler((wc, permission, origin) => {
     if (SITE_ALLOW.has(permission)) return true;
     if (!SITE_ASK[permission] || !wc) return false;
-    return answersOf(s).get(`${Main.originOf(origin) || origin} ${permission}`) === true;
+    return answersOf(s).get(`${Autofill.originOf(origin) || origin} ${permission}`) === true;
   });
   return s;
 }
