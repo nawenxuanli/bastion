@@ -1,6 +1,6 @@
 {
   "name": "bastion-browser",
-  "version": "0.1.0",
+  "version": "0.9.0",
   "description": "Privacy browser with built-in Guard (ad, tracker, YouTube ad blocking)",
   "author": "nawenxuanli",
   "repository": "github:nawenxuanli/bastion",
