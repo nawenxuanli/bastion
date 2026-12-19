@@ -20,6 +20,11 @@ In `~/Library/Application Support/bastion-browser` (each extra profile in `Profi
 
 Private and Tor windows keep nothing after they close.
 
+**Importing** (File › Import, Settings or the welcome window) reads the other browser's bookmarks, history or
+password export from your Mac, only when you ask, and adds them to the lists above. Nothing is sent anywhere. Bastion
+reads copies of Chrome's, Brave's, Edge's, Arc's, Vivaldi's and Firefox's files and deletes the copies at once. A
+password CSV holds your passwords unencrypted, so after importing Bastion offers to move it to the Trash.
+
 ## Requests Bastion makes on its own
 
 - **Filter lists**, once a day: from `raw.githubusercontent.com` (EasyList, EasyPrivacy, uBlock Origin, Peter Lowe's
