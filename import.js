@@ -4,12 +4,13 @@ const path = require('path');
 const fs = require('fs');
 const I = require('./importers');
 const S = require('./state');
+const Win = require('./windows');
 const Main = require('./main');
 
 // Bookmarks go into a new "Imported from …" folder; history merges in, newest first (not in private windows' profiles,
 // which keep none). Another browser's history is read from a copy, so it can stay open.
 async function importBrowserData(w) {
-  const parent = Main.live(w) ? w.win : undefined;
+  const parent = Win.live(w) ? w.win : undefined;
   const found = I.findBrowsers();
   const buttons = [...found.map((b) => b.name), 'Bookmarks HTML File…', 'Cancel'];
   const { response } = await dialog.showMessageBox(parent, { type: 'question', message: 'Import bookmarks and history from:', buttons, cancelId: buttons.length - 1,
@@ -41,7 +42,7 @@ async function importBrowserData(w) {
 // Passwords come from the CSV file browsers export. It holds them in plain text, so Bastion offers to trash it after.
 // A login already saved for the same site and username is kept as it is.
 async function importPasswords(w) {
-  const parent = Main.live(w) ? w.win : undefined;
+  const parent = Win.live(w) ? w.win : undefined;
   const intro = await dialog.showMessageBox(parent, { type: 'info', message: 'Import passwords from a CSV file', buttons: ['Choose CSV File…', 'Cancel'], cancelId: 1,
     detail: 'First export your passwords from the other browser:\n• Chrome, Brave, Edge: Settings › Passwords (or Password Manager) › Export passwords\n• Safari: File › Export › Passwords\n• Firefox: Passwords › ⋯ › Export Passwords' });
   if (intro.response !== 0) return;
