@@ -15,25 +15,11 @@ const { errorText, renderError } = require('./errorpage');
 const Boot = require('./boot');
 const S = require('./state');
 const Files = require('./files');
+const Profiles = require('./profiles');
 const Player = require('./player');
 const Updater = require('./updater');
 const Settings = require('./settings');
 const Import = require('./import');
-
-// ---------- profiles ----------
-const PROFILE_COLORS = { Orange: '#e0561a', Blue: '#3b7ddd', Green: '#2e9e6a', Purple: '#8a5cd8', Pink: '#d64f8c', Teal: '#1f9aa5', Yellow: '#b8900f', Grey: '#6f7179' };
-const profilesFile = path.join(Boot.BASE_DATA, 'profiles.json');
-const profileDir = (id) => (id === 'default' ? Boot.BASE_DATA : path.join(Boot.BASE_DATA, 'Profiles', id));
-function profiles() { // read fresh each time: other profiles' processes add and delete too
-  let list = [];
-  const saved = Files.loadJson(profilesFile, []);
-  if (Array.isArray(saved)) list = saved.filter((p) => Boot.PROFILE_ID.test(p?.id) && p.name);
-  if (!list.some((p) => p.id === 'default')) list.unshift({ id: 'default', name: 'Person 1', color: PROFILE_COLORS.Orange });
-  return list;
-}
-let myProfile = null; // this process's own entry, cached: the toolbar asks on every state update
-const thisProfile = () => (myProfile ||= profiles().find((p) => p.id === Boot.PROFILE) || { id: Boot.PROFILE, name: 'Profile', color: PROFILE_COLORS.Grey });
-const saveProfiles = (list) => { Files.writeJson(profilesFile, list); myProfile = null; };
 
 const UI_HEIGHT = 84; // tab strip + toolbar, must match ui/style.css
 const TOOLBAR_HEIGHT = 44; // the toolbar alone: with vertical tabs there's no tab strip above it
@@ -1386,7 +1372,7 @@ function sendState(w) {
       collapsed: S.store.tabsCollapsed,
       kind: w.kind,
       tor: w.kind === 'tor' ? torStatus() : '',
-      profile: { name: thisProfile().name, color: thisProfile().color },
+      profile: { name: Profiles.thisProfile().name, color: Profiles.thisProfile().color },
     });
   });
 }
@@ -1538,14 +1524,14 @@ const commands = {
   closeFind: (_, w) => closeFind(w),
   importBrowserData: (_, w) => Import.importBrowserData(w),
   importPasswords: (_, w) => Import.importPasswords(w),
-  profileMenu: (at, w) => Menu.buildFromTemplate(profileItems(() => w)).popup({ window: w.win, x: Math.round(at?.x ?? 100), y: Math.round(at?.y ?? 80) }),
+  profileMenu: (at, w) => Menu.buildFromTemplate(Profiles.profileItems(() => w)).popup({ window: w.win, x: Math.round(at?.x ?? 100), y: Math.round(at?.y ?? 80) }),
   editProfile: ({ title, folder } = {}, w) => {
     hideView(w, w.editView);
     const name = String(title || '').trim().slice(0, 40);
     if (!name) return;
-    const color = Object.values(PROFILE_COLORS).includes(folder) ? folder : thisProfile().color;
-    const list = profiles();
-    saveProfiles(list.some((p) => p.id === Boot.PROFILE) ? list.map((p) => (p.id === Boot.PROFILE ? { ...p, name, color } : p)) : [...list, { id: Boot.PROFILE, name, color }]);
+    const color = Object.values(Profiles.PROFILE_COLORS).includes(folder) ? folder : Profiles.thisProfile().color;
+    const list = Profiles.profiles();
+    Profiles.saveProfiles(list.some((p) => p.id === Boot.PROFILE) ? list.map((p) => (p.id === Boot.PROFILE ? { ...p, name, color } : p)) : [...list, { id: Boot.PROFILE, name, color }]);
     buildMenu();
     for (const x of windows) if (live(x)) sendState(x);
   },
@@ -2150,7 +2136,7 @@ function buildMenu() {
         { label: 'Show View Menu', accelerator: 'Alt+CmdOrCtrl+V', click: () => showViewMenu(focusedW()) },
       ],
     },
-    { label: 'Profiles', submenu: profileItems(focusedW) },
+    { label: 'Profiles', submenu: Profiles.profileItems(focusedW) },
     {
       role: 'windowMenu', // macOS adds the list of open windows below these
       submenu: [
@@ -2171,7 +2157,7 @@ function buildMenu() {
   // Right-click on the Dock icon, like Chrome's: open any profile or a new window without bringing Bastion forward first.
   app.dock?.setMenu(Menu.buildFromTemplate([
     { label: 'Profiles', enabled: false },
-    ...profiles().map((p) => ({ label: p.name, click: () => openProfile(p.id, focusedW()) })),
+    ...Profiles.profiles().map((p) => ({ label: p.name, click: () => Profiles.openProfile(p.id, focusedW()) })),
     { type: 'separator' },
     { label: 'New Window', click: () => createWindow(besides(focusedW())) },
     { label: 'New Private Window', click: () => createWindow(besides(focusedW()), false, 'private') },
@@ -3071,59 +3057,6 @@ function showModeMenu(w, at) {
   ]).popup({ window: w.win, x: Math.round(at?.x ?? 100), y: Math.round(at?.y ?? 80) });
 }
 
-// ---------- profiles: switching, adding, editing, deleting (see the top of this file) ----------
-// Opening another profile starts its process, or (single-instance lock) has its running process open a window.
-function openProfile(id, from) {
-  if (id === Boot.PROFILE) return createWindow(besides(from));
-  // shortcut: each open profile is its own process, so it gets its own Dock icon; one process for all would mean per-profile state everywhere
-  const args = [...(process.defaultApp ? [app.getAppPath()] : []), ...process.argv.filter((a) => a.startsWith('--user-data-dir=')), `--profile=${id}`];
-  spawn(process.execPath, args, { detached: true, stdio: 'ignore' }).unref();
-}
-function addProfile(from) {
-  const list = profiles();
-  let n = list.length + 1;
-  while (list.some((p) => p.name === `Person ${n}`)) n++;
-  const used = new Set(list.map((p) => p.color));
-  const id = Date.now().toString(36);
-  saveProfiles([...list, { id, name: `Person ${n}`, color: Object.values(PROFILE_COLORS).find((c) => !used.has(c)) || PROFILE_COLORS.Grey }]);
-  buildMenu();
-  openProfile(id, from);
-}
-// A running profile's process holds Chromium's SingletonLock link in its folder, pointing at "<host>-<pid>".
-function profileRunning(id) {
-  try { process.kill(+fs.readlinkSync(path.join(profileDir(id), 'SingletonLock')).split('-').pop(), 0); return true; } catch { return false; }
-}
-function deleteProfile(id, w) {
-  const p = profiles().find((x) => x.id === id);
-  if (!p || id === 'default' || id === Boot.PROFILE || !live(w)) return;
-  if (profileRunning(id)) return dialog.showMessageBox(w.win, { message: `${p.name} is open`, detail: 'Close its windows, then delete it.' });
-  if (!ask(w, `Delete ${p.name}?`, 'Its history, bookmarks, passwords, cookies and settings are removed from this Mac. This can’t be undone.', 'Delete')) return;
-  saveProfiles(profiles().filter((x) => x.id !== id));
-  fs.rm(profileDir(id), { recursive: true, force: true }, () => {});
-  buildMenu();
-}
-function showProfileEditor(w) {
-  if (!live(w)) return;
-  const p = thisProfile();
-  hideOverlays(w);
-  const [width] = w.win.getContentSize();
-  w.win.contentView.addChildView(w.editView);
-  w.editView.setBounds({ x: Math.max(8, width - EDIT_W - 8), y: uiTop() - 4, width: EDIT_W, height: EDIT_H });
-  w.editView.webContents.send('edit', { profile: true, title: p.name, folder: p.color, tree: Object.entries(PROFILE_COLORS).map(([name, id]) => ({ name, id, depth: 0 })) });
-  w.editView.setVisible(true);
-  w.editView.webContents.focus();
-}
-function profileItems(getW) {
-  const list = profiles();
-  const others = list.filter((p) => p.id !== 'default' && p.id !== Boot.PROFILE);
-  return [
-    ...list.map((p) => ({ label: p.name, type: 'checkbox', checked: p.id === Boot.PROFILE, click: () => { buildMenu(); openProfile(p.id, getW()); } })),
-    { type: 'separator' },
-    { label: 'Edit Profile…', click: () => showProfileEditor(getW()) },
-    { label: 'Add Profile', click: () => addProfile(getW()) },
-    { label: 'Delete Profile', submenu: others.length ? others.map((p) => ({ label: `${p.name}…`, click: () => deleteProfile(p.id, getW()) })) : [{ label: 'No other profiles', enabled: false }] },
-  ];
-}
 // Links and files from other apps (macOS sends these to the default browser), possibly before the first window exists.
 const whenWindows = (open) => (S.pendingOpens ? S.pendingOpens.push(open) : open());
 function frontWindow() {
@@ -3475,9 +3408,6 @@ function pruneArchives(...states) {
   } catch {}
 }
 
-app.on('second-instance', () => app.whenReady().then(() => openProfile(Boot.PROFILE, focusedW())));
-app.on('did-become-active', () => { if (app.isReady()) buildMenu(); }); // another profile may have added or renamed one
-
 // ⌥⇧⌘U: the Private / Tor badge menu, under the badge.
 async function showActiveModeMenu(w) {
   if (!live(w) || !isPrivate(w)) return;
@@ -3526,6 +3456,7 @@ app.on('before-quit', () => { saveSession(); S.quitting = true; Files.saveStore(
 app.on('window-all-closed', () => app.quit());
 app.on('will-quit', stopTor);
 Object.assign(module.exports, {
-  live, HISTORY_LIMIT, applyBookmarks, bmState, saveHistory, sendLists, SHIELD_DEFAULTS, onBeforeSendHeaders,
-  createTab, showToast, hideView, sendState, commands, buildMenu, newId, seal, savePasswords, originOf, frontWindow
+  uiTop, live, focusedW, HISTORY_LIMIT, applyBookmarks, bmState, saveHistory, sendLists, SHIELD_DEFAULTS,
+  onBeforeSendHeaders, createTab, showToast, hideView, hideOverlays, EDIT_W, EDIT_H, besides, sendState, ask, commands,
+  buildMenu, createWindow, newId, seal, savePasswords, originOf, frontWindow
 });
