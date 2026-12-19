@@ -7,6 +7,7 @@ const net = require('net');
 const S = require('./state');
 const Files = require('./files');
 const Win = require('./windows');
+const Guard = require('./guard');
 const Autofill = require('./autofill');
 const Downloads = require('./downloads');
 const Player = require('./player');
@@ -127,7 +128,7 @@ function endPrivate(kind) {
   s.clearCache().catch(() => {});
   s.clearAuthCache().catch(() => {});
   siteAnswers.delete(s); // its permission answers go with it
-  if (![...Win.windows].some(isPrivate)) { Main.privateAllow.clear(); Main.privateSites.clear(); }
+  if (![...Win.windows].some(isPrivate)) { Guard.privateAllow.clear(); Guard.privateSites.clear(); }
   if (kind === 'tor') stopTor();
 }
 
@@ -167,7 +168,7 @@ function torChanged() {
   for (const w of Win.windows) {
     if (w.kind !== 'tor' || !Win.live(w)) continue;
     Main.sendState(w);
-    for (const t of w.tabs.values()) if (Main.isNewTab(t.view.webContents.getURL())) t.view.webContents.executeJavaScript(`setTor(${JSON.stringify(torStatus())})`).catch(() => {});
+    for (const t of w.tabs.values()) if (Win.isNewTab(t.view.webContents.getURL())) t.view.webContents.executeJavaScript(`setTor(${JSON.stringify(torStatus())})`).catch(() => {});
   }
 }
 

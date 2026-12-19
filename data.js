@@ -3,6 +3,7 @@ const B = require('./bookmarks');
 const S = require('./state');
 const Files = require('./files');
 const Win = require('./windows');
+const Guard = require('./guard');
 const Wallpaper = require('./wallpaper');
 const Autofill = require('./autofill');
 const Private = require('./private');
@@ -21,7 +22,7 @@ function applyBookmarks(next) {
   sendLists();
   Main.buildMenu(); // Bookmarks menu lists them
   // Update new-tab tiles in place: a reload would take focus from the address bar.
-  for (const [, t] of Win.allTabs()) if (Main.isNewTab(t.view.webContents.getURL())) t.view.webContents.executeJavaScript(`renderTiles(${newTabQuery().bm})`).catch(() => {});
+  for (const [, t] of Win.allTabs()) if (Win.isNewTab(t.view.webContents.getURL())) t.view.webContents.executeJavaScript(`renderTiles(${newTabQuery().bm})`).catch(() => {});
 }
 const bmState = () => ({ bookmarks: S.bookmarks, folders: S.folders });
 const saveHistory = () => Files.writeJson(Files.dataFile('history.json'), S.history);
@@ -44,7 +45,7 @@ const saveFaviconsSoon = () => { clearTimeout(faviconTimer); faviconTimer = setT
 
 // shortcut: fetched once per host; a site that changes its icon keeps the old one until favicons.json is deleted.
 async function cacheFavicon(pageUrl, iconUrl) {
-  const host = Main.hostOf(pageUrl);
+  const host = Guard.hostOf(pageUrl);
   if (!host || !iconUrl || S.favicons[host]) return;
   let data = iconUrl.startsWith('data:image/') ? iconUrl : '';
   if (!data && /^https?:/.test(iconUrl)) {
@@ -66,7 +67,7 @@ async function cacheFavicon(pageUrl, iconUrl) {
 // Only the icons for entries actually shown.
 function iconsFor(entries) {
   const out = {};
-  for (const e of entries) { const h = Main.hostOf(e.url); if (S.favicons[h]) out[h] = S.favicons[h]; }
+  for (const e of entries) { const h = Guard.hostOf(e.url); if (S.favicons[h]) out[h] = S.favicons[h]; }
   return out;
 }
 
@@ -85,7 +86,7 @@ const newTabQuery = (w) => ({
   mode: w?.kind || 'normal',
   tor: w?.kind === 'tor' ? Private.torStatus() : '',
   wp: !w || w.kind === 'normal' ? Wallpaper.wallpaperParam() : 'none',
-  bm: JSON.stringify(S.bookmarks.slice(0, 8).map(({ url, title }) => ({ url, title, icon: S.favicons[Main.hostOf(url)] || '' }))),
+  bm: JSON.stringify(S.bookmarks.slice(0, 8).map(({ url, title }) => ({ url, title, icon: S.favicons[Guard.hostOf(url)] || '' }))),
 });
 
 Object.assign(module.exports, {
