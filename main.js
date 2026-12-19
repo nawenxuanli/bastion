@@ -6,7 +6,6 @@ const { pathToFileURL } = require('url');
 const fs = require('fs');
 const { rankSuggestions } = require('./suggest');
 const B = require('./bookmarks');
-const { errorText, renderError } = require('./errorpage');
 const Boot = require('./boot');
 const S = require('./state');
 const Files = require('./files');
@@ -14,6 +13,7 @@ const Win = require('./windows');
 const Guard = require('./guard');
 const Data = require('./data');
 const Wallpaper = require('./wallpaper');
+const Tabs = require('./tabs');
 const Autofill = require('./autofill');
 const Downloads = require('./downloads');
 const Private = require('./private');
@@ -23,243 +23,6 @@ const Updater = require('./updater');
 const Settings = require('./settings');
 const Import = require('./import');
 const Archives = require('./archives');
-
-// ---------- tabs ----------
-// Open windows and their tabs, saved when the app quits and reopened at launch. null = a new-tab page (comes back fresh).
-// Saved on every tab change (debounced via sendState) and on quit, so a crash loses at most ~1s.
-// Closing one of several windows drops it from the saved session; closing the last one keeps it.
-let sessionTimer;
-const saveSessionSoon = () => { clearTimeout(sessionTimer); sessionTimer = setTimeout(saveSession, 1000); };
-function saveSession() {
-  clearTimeout(sessionTimer);
-  const open = [...Win.windows].filter((w) => Win.live(w) && !Private.isPrivate(w)); // private and Tor windows are never saved
-  if (!open.length) return; // after the last window closes, tabs are gone: keep what its close saved
-  const saved = open.map(snapshot);
-  const file = Files.dataFile('session.json');
-  Files.writeJson(file, { windows: saved }); // never leave a half-written file if we crash mid-save
-}
-
-// A window's tabs (null = new-tab page), active tab and position, as saved in session.json and closed-windows.json.
-function snapshot(w) {
-  const ids = [...w.tabs.keys()];
-  const tabs = [...w.tabs.values()].map((t) => {
-    const s = navState(t);
-    return !s.entries.length || Win.isNewTab(s.entries[s.index]?.url || '') ? null : { ...s, pinned: !!t.pinned, group: t.group };
-  });
-  return { active: ids.indexOf(w.activeId), tabs, groups: Object.fromEntries(w.groups), bounds: w.win.getBounds() };
-}
-
-// `restore` = { entries, index } brings back a tab's back/forward history.
-// `lazy`: add it in the background and load only when first shown.
-// Sign-in, payment and connect-your-account popups (window.open with a size, or a blank one the page fills in) open as
-// real popup windows, so the page keeps its link to them (window.open's result, window.opener, postMessage) and the
-// sign-in can finish. Any other new window opens as a tab. A popup has no toolbar, so its title names the site it shows,
-// and a fake sign-in page can't pass for the real one. It shares the tab's session (private and Tor stay private).
-// shortcut: popups get Guard's request blocking but not its in-page fingerprinting protection or permission prompts
-// (those look for a tab); give popups a tab-like record if a site needs either.
-const POPUP_URL = /^(https?:|about:blank$)/;
-function watchPopup(win, tab) {
-  const pc = win.webContents;
-  if (tab.w.kind === 'tor') pc.setWebRTCIPHandlingPolicy('disable_non_proxied_udp'); // WebRTC must not reveal the real IP
-  const label = () => { if (!win.isDestroyed()) win.setTitle([Guard.hostOf(pc.getURL()) || 'Popup', pc.getTitle()].filter(Boolean).join(' — ')); };
-  pc.on('page-title-updated', (e) => { e.preventDefault(); label(); });
-  pc.on('did-navigate', label);
-  pc.on('did-navigate-in-page', label);
-  pc.setWindowOpenHandler(({ url, disposition }) => {
-    if (disposition === 'new-window' && POPUP_URL.test(url)) return { action: 'allow' };
-    const w = Win.live(tab.w) ? tab.w : Win.frontWindow();
-    if (w && /^https?:/.test(url)) createTab(w, url);
-    return { action: 'deny' };
-  });
-  pc.on('did-create-window', (child) => watchPopup(child, tab));
-}
-// Popups of a private or Tor session close with it, before its data is wiped.
-const closePopupsOf = (s) => { for (const b of BrowserWindow.getAllWindows()) if (b.webContents.session === s && ![...Win.windows].some((w) => w.win === b)) b.close(); };
-// A toast about one tab (crashed, not responding) with a button that acts on it.
-function offerTab(tab, kind, text, run) {
-  offer(tab.w, kind, text, run, 'Reload', 60_000);
-  S.toastOffer.tab = tab;
-}
-
-// Find in Page (⌘F): a bar at the top right, over the page. ⌘G / ⇧⌘G or Return / Shift+Return move between matches.
-const FIND_W = 360;
-const FIND_H = 48; // must fit ui/find.html
-function placeFind(w) {
-  const [width] = w.win.getContentSize();
-  w.win.contentView.addChildView(w.findView); // re-adding raises it above tab views
-  w.findView.setBounds({ x: Math.max(8, width - FIND_W - 8), y: Win.uiTop() + 6, width: FIND_W, height: FIND_H });
-}
-function showFind(w, step) {
-  if (!Win.live(w) || !active(w)) return;
-  if (step && w.findView.getVisible() && w.lastFind) return active(w).findInPage(w.lastFind, { forward: step > 0, findNext: false });
-  hideOverlays(w);
-  placeFind(w);
-  w.findView.webContents.send('edit', { text: w.lastFind || '' });
-  w.findView.setVisible(true);
-  w.findView.webContents.focus();
-}
-function closeFind(w) {
-  if (!Win.live(w) || !w.findView?.getVisible()) return;
-  active(w)?.stopFindInPage('keepSelection');
-  hideView(w, w.findView);
-  active(w)?.focus();
-}
-function createTab(w, url, restore, lazy) {
-  // nodeIntegrationInSubFrames only runs the session's preloads (autofill, cosmetic filtering) in iframes too; sandboxed, they get no Node.
-  const view = new WebContentsView({ webPreferences: { session: w.ses, sandbox: true, contextIsolation: true, nodeIntegrationInSubFrames: true } });
-  const wc = view.webContents;
-  if (w.kind === 'tor') {
-    wc.setWebRTCIPHandlingPolicy('disable_non_proxied_udp'); // WebRTC must not reveal the real IP
-    wc.on('did-finish-load', () => { if (Win.isNewTab(wc.getURL())) wc.executeJavaScript(`setTor(${JSON.stringify(Private.torStatus())})`).catch(() => {}); }); // status may have changed while it loaded
-  }
-  const tab = { view, w, blocked: 0, log: [], favicon: '', lastActive: Date.now(), pinned: !!restore?.pinned, group: restore?.group };
-  w.tabs.set(wc.id, tab);
-
-  // Handlers use tab.w, not w: the tab can move to another window.
-  wc.setWindowOpenHandler(({ url, disposition }) => {
-    if (disposition === 'new-window' && POPUP_URL.test(url)) return { action: 'allow' }; // a sign-in popup: see watchPopup
-    createTab(tab.w, Archives.offlineYouTube(tab, url) || url);
-    return { action: 'deny' };
-  });
-  wc.on('did-create-window', (win) => watchPopup(win, tab));
-  wc.on('found-in-page', (_, r) => { if (tab.w.activeId === wc.id) tab.w.findView.webContents.send('edit', { matches: r.matches, active: r.activeMatchOrdinal }); });
-  wc.on('did-navigate', () => { tab.crashed = false; if (tab.w.activeId === wc.id) closeFind(tab.w); });
-  // A crashed page: offer Reload now, or reload when its tab is next shown. (Not a tab Bastion unloaded or restarted itself.)
-  wc.on('render-process-gone', (_, d) => {
-    if (wc.isDestroyed() || Win.tabOf(wc.id) !== tab || d.reason === 'clean-exit') return;
-    if (tab.restarting) { tab.restarting = false; return; }
-    if (tab.w.activeId !== wc.id) { tab.crashed = true; return; }
-    offerTab(tab, 'crash', 'This page crashed.', () => wc.reload());
-  });
-  wc.on('unresponsive', () => {
-    if (tab.w.activeId === wc.id) offerTab(tab, 'hung', "This page isn't responding.", () => { tab.restarting = true; wc.forcefullyCrashRenderer(); wc.reload(); });
-  });
-  wc.on('responsive', () => { if (S.toastOffer?.kind === 'hung' && S.toastOffer.tab === tab) { clearTimeout(S.toastTimer); hideView(S.toastOffer.w, S.toastOffer.w.toastView); S.toastOffer = null; } });
-  // A page that can't load shows Chromium's empty error page; fill it in. Its address stays the one that failed, so Reload retries.
-  wc.on('did-fail-load', (_, code, desc, url, isMainFrame) => {
-    if (!isMainFrame || code === -3 || url === tab.fellBack || url === tab.upgraded?.to) return; // -3: stopped or replaced; the others: Guard retries over http
-    wc.executeJavaScript(`(${renderError})(${JSON.stringify(errorText(code, desc, url, tab.w.kind === 'tor'))})`).catch(() => {});
-  });
-  wc.on('focus', () => hideOverlays(tab.w)); // clicking into the page closes overlays
-  // HTML fullscreen (a video's fullscreen button): Electron makes the window fullscreen; the page covers the tabs and toolbar
-  // (from the permission request: see watchFullscreen) until it leaves.
-  wc.on('enter-html-full-screen', () => {
-    const x = tab.w;
-    startHtmlFull(x, wc.id);
-    x.htmlEntered = true;
-    if (x.videoCover && !x.coverBounds) coverScreen(x);
-    wc.focus(); // keep keys (space to pause) going to the page
-  });
-  // The tabs and toolbar come back once the window has left fullscreen, not over the black mid-animation.
-  // shortcut: 1s cap covers a window that stays fullscreen (it was before the video); then they come back at once.
-  wc.on('leave-html-full-screen', () => {
-    const x = tab.w;
-    if (x.htmlFull !== wc.id || x.htmlExit) return;
-    x.htmlExit = setTimeout(() => endHtmlFull(x), x.win.isFullScreen() && !x.videoCover ? 1000 : 0);
-    wc.focus();
-  });
-  wc.on('context-menu', (_, p) => {
-    if (!Win.isNewTab(wc.getURL())) return;
-    if (p.linkURL) bookmarkMenu(tab.w, p.linkURL);
-    else if (tab.w.kind === 'normal' && !p.isEditable) Wallpaper.showWallpaperMenu(tab.w);
-  });
-  // An address Guard upgraded to https that fails to load (no https there, or a bad certificate) loads over http instead.
-  wc.on('did-fail-load', (_, code, _desc, url, isMainFrame) => {
-    const up = tab.upgraded;
-    if (!isMainFrame || code === -3 || !up || url !== up.to) return; // -3: stopped, or replaced by another navigation
-    tab.upgraded = null;
-    tab.fellBack = up.to;
-    Guard.httpOnly.add(Guard.hostOf(up.from));
-    wc.loadURL(up.from);
-  });
-  // Once the http page shows, drop the failed https try from the tab's history, so Back skips it.
-  wc.on('did-navigate', () => {
-    const bad = tab.fellBack;
-    if (!bad || wc.getURL() === bad) return; // that was its error page
-    tab.fellBack = null;
-    const h = wc.navigationHistory, i = h.getActiveIndex() - 1;
-    if (i >= 0 && h.getEntryAtIndex(i)?.url === bad) h.removeEntryAtIndex(i);
-  });
-  // "Forget me when I close this site": leaving a site, or closing its tab, may be the last of it (see forgetSite).
-  wc.on('did-navigate', (_, url) => {
-    const site = /^https?:/.test(url) ? Guard.siteOf(url) : '';
-    if (tab.site && tab.site !== site) Guard.forgetSite(tab, tab.siteUrl, tab.siteOrigins);
-    if (tab.site !== site) tab.siteOrigins = new Set();
-    tab.site = site;
-    tab.siteUrl = url;
-    if (site) tab.siteOrigins.add(new URL(url).origin);
-  });
-  wc.once('destroyed', () => { if (tab.site) Guard.forgetSite(tab, tab.siteUrl, tab.siteOrigins); });
-  Guard.guardWorkers(tab);
-  Archives.serveArchive(tab);
-  Player.watchPlayer(tab);
-  wc.on('did-navigate-in-page', (_, url) => { if (Win.isNewTab(url) && url.endsWith('#wallpaper') && tab.w.kind === 'normal') Wallpaper.showWallpaperMenu(tab.w); }); // its Wallpaper button
-  // Private and Tor windows leave no history and no favicon cache behind.
-  wc.on('did-navigate', (_, url) => { if (tab.reading) leaveReader(tab); tab.readable = false; tab.blocked = 0; tab.log = []; tab.pdf = false; tab.frames = null; tab.cardParts = null; tab.favicon = S.favicons[Guard.hostOf(url)] || ''; if (!Private.isPrivate(tab.w)) Data.recordVisit(url, ''); sendState(tab.w); });
-  // Passwords: a page leaving after a password was typed may have signed in from script (see pwLeaving).
-  const wcId = wc.id;
-  wc.on('did-start-navigation', (d) => { if (d.isMainFrame && !d.isSameDocument) Autofill.pwLeaving(tab, wcId); });
-  wc.once('destroyed', () => Autofill.pwForget(wcId));
-  wc.on('did-navigate-in-page', (_, url, isMainFrame) => { if (isMainFrame && !Private.isPrivate(tab.w)) Data.recordVisit(url, wc.getTitle()); });
-  wc.on('page-title-updated', (_, title) => {
-    if (!Private.isPrivate(tab.w) && S.history[0]?.url === wc.getURL() && S.history[0].title !== title) { S.history[0].title = title; Data.saveHistorySoon(); }
-  });
-  wc.on('page-favicon-updated', (_, icons) => {
-    if (Private.isPrivate(tab.w)) return Private.privateFavicon(tab, icons[0]);
-    tab.favicon = icons[0] || ''; sendState(tab.w); Data.cacheFavicon(wc.getURL(), tab.favicon);
-  });
-  for (const ev of ['page-title-updated', 'did-start-loading', 'did-stop-loading', 'did-navigate-in-page']) wc.on(ev, () => sendState(tab.w));
-  for (const ev of ['dom-ready', 'did-stop-loading']) wc.on(ev, () => checkReadable(tab)); // as soon as the text is in, and again once scripts filled it
-  // A PDF shows in the built-in viewer; the download button then offers to save it.
-  wc.on('did-finish-load', () => wc.executeJavaScript('document.contentType').then((type) => {
-    if (tab.pdf !== (type === 'application/pdf')) { tab.pdf = type === 'application/pdf'; sendState(tab.w); }
-  }).catch(() => {}));
-
-  w.win.contentView.addChildView(view);
-  if (lazy) {
-    tab.later = restore;
-    tab.favicon = S.favicons[Guard.hostOf(restore.entries[restore.index]?.url || '')] || '';
-    view.setVisible(false);
-    sendState(w);
-    return wc.id;
-  }
-  if (restore) restoreInto(wc, restore);
-  else if (url) wc.loadURL(url); else wc.loadFile(Win.NEWTAB, { query: Data.newTabQuery(w) });
-  activate(wc.id);
-  return wc.id;
-}
-
-// A restored tab not loaded yet keeps its history in `later` until first shown.
-const navState = (t) => t.later
-  || { entries: t.view.webContents.navigationHistory.getAllEntries(), index: t.view.webContents.navigationHistory.getActiveIndex() };
-const restoreInto = (wc, r) => wc.navigationHistory.restore(r).catch(() => wc.loadURL(r.entries[r.index]?.url || 'about:blank'));
-
-// Put the tab just created back at `pos` in the tab strip.
-function moveNewestTabTo(w, pos) {
-  const all = [...w.tabs];
-  all.splice(Math.min(pos, all.length - 1), 0, all.pop());
-  w.tabs.clear();
-  for (const [k, v] of all) w.tabs.set(k, v);
-}
-
-// Pinned tabs always sit first, in their own order. A group's tabs sit together, where its first tab is; pinned tabs
-// aren't grouped, and a group with no tabs left goes away.
-function sortPinned(w) {
-  const all = [...w.tabs];
-  const out = all.filter(([, t]) => t.pinned);
-  for (const [, t] of out) t.group = undefined;
-  const seen = new Set();
-  for (const [k, t] of all) {
-    if (t.pinned) continue;
-    if (!t.group || !w.groups.has(t.group)) { t.group = undefined; out.push([k, t]); continue; }
-    if (seen.has(t.group)) continue;
-    seen.add(t.group);
-    out.push(...all.filter(([, x]) => !x.pinned && x.group === t.group));
-  }
-  w.tabs.clear();
-  for (const [k, v] of out) w.tabs.set(k, v);
-  for (const g of [...w.groups.keys()]) if (!seen.has(g)) w.groups.delete(g);
-}
 
 // ---------- tab groups ----------
 // Tabs side by side under a named, coloured label; clicking the label collapses or expands the group.
@@ -284,7 +47,7 @@ function setTabGroup(id, g) {
   const anchor = groupTabIds(w, g || from).filter((x) => x !== id).at(-1);
   t.group = g || undefined;
   if (anchor !== undefined) placeTab(w, id, t, [...w.tabs.keys()].filter((k) => k !== id).indexOf(anchor) + 1);
-  sortPinned(w);
+  Tabs.sortPinned(w);
   sendState(w);
 }
 function newGroup(id) {
@@ -307,17 +70,17 @@ function toggleGroup(w, g) {
     const ids = [...w.tabs.keys()], inside = groupTabIds(w, g);
     const next = ids.slice(ids.indexOf(inside.at(-1)) + 1).find((k) => !w.tabs.get(k).group || !w.groups.get(w.tabs.get(k).group).collapsed)
       ?? ids.slice(0, ids.indexOf(inside[0])).reverse().find((k) => !w.tabs.get(k).group || !w.groups.get(w.tabs.get(k).group).collapsed);
-    if (next !== undefined) activate(next); else createTab(w);
+    if (next !== undefined) activate(next); else Tabs.createTab(w);
   }
   sendState(w);
 }
 function newTabInGroup(w, g) {
   if (!w.groups.has(g)) return;
   w.groups.get(g).collapsed = false;
-  const id = createTab(w);
+  const id = Tabs.createTab(w);
   w.tabs.get(id).group = g;
   placeTab(w, id, w.tabs.get(id), [...w.tabs.keys()].filter((k) => k !== id).indexOf(groupTabIds(w, g).filter((k) => k !== id).at(-1)) + 1);
-  sortPinned(w);
+  Tabs.sortPinned(w);
   sendState(w);
 }
 function ungroup(w, g) {
@@ -328,7 +91,7 @@ function ungroup(w, g) {
 function closeGroup(w, g) {
   const ids = groupTabIds(w, g);
   let keep = [...w.tabs.keys()].find((k) => !ids.includes(k));
-  if (keep === undefined) { keep = createTab(w); }
+  if (keep === undefined) { keep = Tabs.createTab(w); }
   closeTabs(keep, ids);
 }
 // Small coloured dots for the group menus (12pt, drawn at 2x).
@@ -382,7 +145,7 @@ function togglePin(id) {
   all.splice([...tabs.values()].filter((x) => x.pinned && x !== t).length, 0, all.pop());
   tabs.clear();
   for (const [k, v] of all) tabs.set(k, v);
-  sortPinned(t.w); // a pinned tab leaves its group
+  Tabs.sortPinned(t.w); // a pinned tab leaves its group
   sendState(t.w);
 }
 
@@ -395,18 +158,18 @@ function unloadTab(id, manual) {
   const { w } = t;
   const wc = t.view.webContents;
   if (!manual && (wc.isCurrentlyAudible() || wc.isLoading())) return; // keep music/video playing
-  const s = navState(t);
+  const s = Tabs.navState(t);
   if (!s.entries.length) return;
   const pos = [...w.tabs.keys()].indexOf(id);
   const title = wc.getTitle();
   w.win.contentView.removeChildView(t.view);
   wc.close(); // ends its renderer process if no other tab shares it
   w.tabs.delete(id);
-  const fresh = w.tabs.get(createTab(w, null, { ...s, pinned: t.pinned, group: t.group }, true));
+  const fresh = w.tabs.get(Tabs.createTab(w, null, { ...s, pinned: t.pinned, group: t.group }, true));
   fresh.favicon = t.favicon || fresh.favicon;
   fresh.view.webContents.setAudioMuted(wc.isAudioMuted()); // stays muted after it reloads
   if (title && s.entries[s.index]) s.entries[s.index].title = title; // show the latest title
-  moveNewestTabTo(w, pos);
+  Tabs.moveNewestTabTo(w, pos);
   sendState(w);
 }
 setInterval(() => {
@@ -420,11 +183,11 @@ function activate(id) {
   const { w } = t;
   const prev = w.tabs.get(w.activeId);
   if (prev) prev.lastActive = Date.now();
-  if (prev !== t) closeFind(w); // the find bar searches one tab
+  if (prev !== t) Tabs.closeFind(w); // the find bar searches one tab
   if (t.crashed) { t.crashed = false; t.view.webContents.reload(); } // crashed while in the background: reload on return
   w.activeId = id;
   if (t.group && w.groups.get(t.group)?.collapsed) w.groups.get(t.group).collapsed = false; // a tab shows: its group opens
-  if (t.later) { restoreInto(t.view.webContents, t.later); t.later = null; }
+  if (t.later) { Tabs.restoreInto(t.view.webContents, t.later); t.later = null; }
   t.lastActive = Date.now();
   if (w.editView) hideOverlays(w);
   for (const [tid, x] of w.tabs) x.view.setVisible(tid === id);
@@ -439,7 +202,7 @@ function closeTab(id) {
   const { w } = tab;
   const ids = [...w.tabs.keys()];
   const idx = ids.indexOf(id);
-  const s = navState(tab);
+  const s = Tabs.navState(tab);
   if (s.entries.length && !Win.isNewTab(s.entries[s.index]?.url || '')) {
     const list = Private.isPrivate(w) ? w.closed : S.closedTabs; // a private window keeps its own, in memory only
     list.push({ ...s, pos: idx, pinned: !!tab.pinned });
@@ -449,7 +212,7 @@ function closeTab(id) {
   w.win.contentView.removeChildView(tab.view);
   tab.view.webContents.close();
   w.tabs.delete(id);
-  sortPinned(w); // drops its group if it was the last tab in it
+  Tabs.sortPinned(w); // drops its group if it was the last tab in it
   if (!w.tabs.size) return w.win.close();
   if (id === w.activeId) activate(ids[idx + 1] ?? ids[idx - 1]);
   else sendState(w);
@@ -564,7 +327,7 @@ function readerView(w) {
     const tab = w.tabs.get(w.activeId);
     if (tab && /^https?:/.test(url)) { leaveReader(tab); tab.view.webContents.loadURL(url); }
   });
-  wc.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) createTab(w, url); return { action: 'deny' }; });
+  wc.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) Tabs.createTab(w, url); return { action: 'deny' }; });
   wc.on('did-navigate-in-page', (_, url) => { if (url.endsWith('#close')) { const tab = w.tabs.get(w.activeId); if (tab?.reading) leaveReader(tab); } }); // its Close button
   view.setVisible(false);
   w.win.contentView.addChildView(view);
@@ -711,7 +474,7 @@ const EDIT_H = 214; // must fit ui/bookmark-edit.html
 function bookmarkMenu(w, url) {
   if (!S.bookmarks.some((b) => b.url === url)) return;
   Menu.buildFromTemplate([
-    { label: 'Open in New Tab', click: () => { showSuggestions(w, null); createTab(w, url); } },
+    { label: 'Open in New Tab', click: () => { showSuggestions(w, null); Tabs.createTab(w, url); } },
     { label: 'Edit…', click: () => showEditor(w, url) },
     { type: 'separator' },
     { label: 'Delete', click: () => { showSuggestions(w, null); commands.removeBookmark(url, w); } },
@@ -725,7 +488,7 @@ function suggestMenu(w, url) {
   if (!bm && !seen) return;
   const refresh = () => showSuggestions(w, w.lastSuggest);
   Menu.buildFromTemplate([
-    { label: 'Open in New Tab', click: () => { showSuggestions(w, null); createTab(w, url); } },
+    { label: 'Open in New Tab', click: () => { showSuggestions(w, null); Tabs.createTab(w, url); } },
     { type: 'separator' },
     ...(bm ? [{ label: 'Edit Bookmark…', click: () => showEditor(w, url) },
       { label: 'Delete Bookmark', click: () => { commands.removeBookmark(url, w); refresh(); } }] : []),
@@ -742,7 +505,7 @@ function historyMenu(w, time) {
   const h = S.history.find((x) => x.time === time);
   if (!h) return;
   Menu.buildFromTemplate([
-    { label: 'Open in New Tab', click: () => createTab(w, h.url) },
+    { label: 'Open in New Tab', click: () => Tabs.createTab(w, h.url) },
     { type: 'separator' },
     { label: 'Delete from History', click: () => commands.removeHistory(time, w) },
   ]).popup({ window: w.win });
@@ -753,12 +516,12 @@ function duplicateTab(id) {
   const t = Win.tabOf(id);
   if (!t) return;
   const { w } = t;
-  const s = navState(t);
+  const s = Tabs.navState(t);
   const fresh = !t.later && Win.isNewTab(t.view.webContents.getURL());
-  const newId = createTab(w, null, fresh || !s.entries.length ? null : { ...s, pinned: t.pinned });
+  const newId = Tabs.createTab(w, null, fresh || !s.entries.length ? null : { ...s, pinned: t.pinned });
   w.tabs.get(newId).group = t.group;
-  moveNewestTabTo(w, [...w.tabs.keys()].indexOf(id) + 1);
-  sortPinned(w);
+  Tabs.moveNewestTabTo(w, [...w.tabs.keys()].indexOf(id) + 1);
+  Tabs.sortPinned(w);
   activate(newId);
 }
 
@@ -779,9 +542,9 @@ function newTabRightOf(id) {
   const t = Win.tabOf(id);
   if (!t) return;
   const { w } = t;
-  w.tabs.get(createTab(w)).group = t.group; // joins the tab's group, if any
-  moveNewestTabTo(w, [...w.tabs.keys()].indexOf(id) + 1);
-  sortPinned(w); // right of a pinned tab means after the pinned group
+  w.tabs.get(Tabs.createTab(w)).group = t.group; // joins the tab's group, if any
+  Tabs.moveNewestTabTo(w, [...w.tabs.keys()].indexOf(id) + 1);
+  Tabs.sortPinned(w); // right of a pinned tab means after the pinned group
   sendState(w);
 }
 
@@ -790,7 +553,7 @@ function reloadTab(id) {
   const t = Win.tabOf(id);
   if (!t) return;
   if (!t.later) return t.view.webContents.reload();
-  restoreInto(t.view.webContents, t.later);
+  Tabs.restoreInto(t.view.webContents, t.later);
   t.later = null;
   sendState(t.w);
 }
@@ -820,7 +583,7 @@ function moveTabToNewWindow(id) {
   t.w = to;
   t.pinned = false; // a pinned tab alone in a window would be just an icon
   t.group = undefined;
-  sortPinned(from);
+  Tabs.sortPinned(from);
   if (id === from.activeId) activate(ids[idx + 1] ?? ids[idx - 1]);
   else sendState(from);
   activate(id);
@@ -831,7 +594,7 @@ function tabMenu(id, at) {
   const t = Win.tabOf(id);
   if (!t) return;
   const { w } = t;
-  const s = navState(t);
+  const s = Tabs.navState(t);
   const page = s.entries[s.index] || {};
   const url = page.url || '';
   const marked = S.bookmarks.some((b) => b.url === url);
@@ -950,7 +713,7 @@ async function cycleBarFolder(w, dir = 1, wrap = false) {
 // No window: every window (for app-wide changes like bookmarks or the bar).
 function sendState(w) {
   if (!w) return Win.windows.forEach(sendState);
-  if (!S.quitting) saveSessionSoon();
+  if (!S.quitting) Tabs.saveSessionSoon();
   if (w.pending || !Win.live(w)) return;
   w.pending = true;
   setImmediate(() => {
@@ -1016,7 +779,7 @@ const commands = {
   stop: (_, w) => active(w)?.stop(),
   reader: (_, w) => toggleReader(w),
   home: (_, w) => active(w)?.loadFile(Win.NEWTAB, { query: Data.newTabQuery(w) }),
-  newTab: (url, w) => createTab(w, url),
+  newTab: (url, w) => Tabs.createTab(w, url),
   newWindow: (_, w) => createWindow(besides(w)),
   // i: which closed window (index into closedWindows); default the newest.
   reopenWindow: (i) => {
@@ -1041,9 +804,9 @@ const commands = {
     const [t] = list.splice(picked ? i : list.length - 1, 1);
     if (!t) return;
     if (list === S.closedTabs) Data.saveClosedTabs();
-    const id = createTab(w, null, { entries: t.entries, index: t.index, pinned: t.pinned });
-    moveNewestTabTo(w, t.pos);
-    sortPinned(w);
+    const id = Tabs.createTab(w, null, { entries: t.entries, index: t.index, pinned: t.pinned });
+    Tabs.moveNewestTabTo(w, t.pos);
+    Tabs.sortPinned(w);
     activate(id);
   },
   // ⌥⇧⌘T: ⇧⌘T until none are left (newest first, so each goes back where it was); a
@@ -1108,7 +871,7 @@ const commands = {
     if (detach) return w.tabs.size > 1 && moveTabToNewWindow(id);
     t.group = !t.pinned && w.groups.has(group) ? group : undefined;
     placeTab(w, id, t, index);
-    sortPinned(w);
+    Tabs.sortPinned(w);
     sendState(w);
   },
   groupMenu: (g, w) => groupMenu(w, g),
@@ -1145,7 +908,7 @@ const commands = {
     if (!w.lastFind) { wc.stopFindInPage('clearSelection'); return; }
     wc.findInPage(w.lastFind, { forward: forward !== false, findNext: !next }); // findNext: true starts a new search
   },
-  closeFind: (_, w) => closeFind(w),
+  closeFind: (_, w) => Tabs.closeFind(w),
   importBrowserData: (_, w) => Import.importBrowserData(w),
   importPasswords: (_, w) => Import.importPasswords(w),
   profileMenu: (at, w) => Menu.buildFromTemplate(Profiles.profileItems(() => w)).popup({ window: w.win, x: Math.round(at?.x ?? 100), y: Math.round(at?.y ?? 80) }),
@@ -1533,9 +1296,9 @@ function editItems() {
     { role: 'delete' },
     { role: 'selectAll' },
     { type: 'separator' },
-    { label: 'Find…', accelerator: 'CmdOrCtrl+F', click: () => showFind(Win.focusedW()) },
-    { label: 'Find Next', accelerator: 'CmdOrCtrl+G', click: () => showFind(Win.focusedW(), 1) },
-    { label: 'Find Previous', accelerator: 'Shift+CmdOrCtrl+G', click: () => showFind(Win.focusedW(), -1) },
+    { label: 'Find…', accelerator: 'CmdOrCtrl+F', click: () => Tabs.showFind(Win.focusedW()) },
+    { label: 'Find Next', accelerator: 'CmdOrCtrl+G', click: () => Tabs.showFind(Win.focusedW(), 1) },
+    { label: 'Find Previous', accelerator: 'Shift+CmdOrCtrl+G', click: () => Tabs.showFind(Win.focusedW(), -1) },
   ];
 }
 
@@ -1628,7 +1391,7 @@ function helpItems(getW) {
   },
   // What Bastion keeps and sends, its terms, and the licenses of the code it ships (in the app's Resources; beside main.js unpackaged).
   ...[['Privacy Notice', 'PRIVACY.md', app.getAppPath()], ['Terms of Use', 'TERMS.md', app.getAppPath()], ['Licenses', 'LICENSES.chromium.html', path.join(app.getAppPath(), 'node_modules/electron/dist')]]
-    .map(([label, name, dev]) => ({ label, click: () => { const w = Win.live(getW()) ? getW() : Win.frontWindow(); if (w) createTab(w, pathToFileURL(path.join(app.isPackaged ? process.resourcesPath : dev, name)).href); } })),
+    .map(([label, name, dev]) => ({ label, click: () => { const w = Win.live(getW()) ? getW() : Win.frontWindow(); if (w) Tabs.createTab(w, pathToFileURL(path.join(app.isPackaged ? process.resourcesPath : dev, name)).href); } })),
   ];
 }
 
@@ -1828,11 +1591,11 @@ function createWindow(saved = {}, empty = false, kind = 'normal') {
     if (w.htmlExit) endHtmlFull(w); // the page already left: show the tabs now the animation is done
     else if (w.htmlFull) active(w)?.executeJavaScript('document.exitFullscreen()', true).catch(() => {});
   });
-  w.win.on('resize', () => { layout(w); hideOverlays(w); hideView(w, w.toastView); hideView(w, w.tabSearchView); if (w.findView.getVisible()) placeFind(w); });
+  w.win.on('resize', () => { layout(w); hideOverlays(w); hideView(w, w.toastView); hideView(w, w.tabSearchView); if (w.findView.getVisible()) Tabs.placeFind(w); });
   w.win.on('close', () => { // tabs are still there; closing the last tab saves an empty session
     if (S.quitting || Private.isPrivate(w)) return; // private and Tor windows can't be reopened
-    if ([...Win.windows].filter((x) => !Private.isPrivate(x)).length === 1) return saveSession();
-    const snap = snapshot(w);
+    if ([...Win.windows].filter((x) => !Private.isPrivate(x)).length === 1) return Tabs.saveSession();
+    const snap = Tabs.snapshot(w);
     if (!snap.tabs.some(Boolean)) return; // nothing worth reopening
     S.closedWindows.push(snap);
     if (S.closedWindows.length > 10) S.closedWindows.shift();
@@ -1845,22 +1608,22 @@ function createWindow(saved = {}, empty = false, kind = 'normal') {
     w.tabs.clear();
     if (S.toastOffer?.w === w) { clearTimeout(S.toastTimer); S.toastOffer = null; }
     if (S.lastW === w) S.lastW = [...Win.windows].pop() || null;
-    if (!S.quitting && Win.windows.size) saveSession();
+    if (!S.quitting && Win.windows.size) Tabs.saveSession();
     if (Private.isPrivate(w) && ![...Win.windows].some((x) => x.kind === w.kind)) Private.endPrivate(w.kind);
   });
   createSuggestView(w);
   if (!empty) {
-    const ids = (Array.isArray(saved.tabs) ? saved.tabs : []).map((t) => (t?.entries?.length ? createTab(w, null, t, true) : createTab(w)));
-    sortPinned(w);
+    const ids = (Array.isArray(saved.tabs) ? saved.tabs : []).map((t) => (t?.entries?.length ? Tabs.createTab(w, null, t, true) : Tabs.createTab(w)));
+    Tabs.sortPinned(w);
     if (ids.length) activate(ids[saved.active] ?? ids[0]);
-    else createTab(w);
+    else Tabs.createTab(w);
   }
   return w;
 }
 
 // Links and files from other apps (macOS sends these to the default browser), possibly before the first window exists.
 const whenWindows = (open) => (S.pendingOpens ? S.pendingOpens.push(open) : open());
-const openExternal = (url) => whenWindows(() => createTab(Win.frontWindow(), url));
+const openExternal = (url) => whenWindows(() => Tabs.createTab(Win.frontWindow(), url));
 app.on('open-url', (e, url) => { e.preventDefault(); if (/^https?:/i.test(url)) openExternal(url); });
 app.on('open-file', (e, file) => { e.preventDefault(); if (/\.webarchive$/i.test(file)) Archives.openWebarchive(file); else openExternal(pathToFileURL(file).href); });
 
@@ -1897,15 +1660,15 @@ app.whenReady().then(async () => {
   const opens = S.pendingOpens;
   S.pendingOpens = null;
   if (!opened.length) createWindow({ tabs: [] }, urls.length + opens.length > 0);
-  for (const u of urls) createTab([...Win.windows][0], u);
+  for (const u of urls) Tabs.createTab([...Win.windows][0], u);
   for (const open of opens) open();
 });
 
 // Save all windows before they start closing, so quitting brings every window back.
-app.on('before-quit', () => { saveSession(); S.quitting = true; Files.saveStore(); Data.saveHistory(); for (const d of S.downloads) d.item?.cancel(); }); // a cancelled download's partial file is deleted
+app.on('before-quit', () => { Tabs.saveSession(); S.quitting = true; Files.saveStore(); Data.saveHistory(); for (const d of S.downloads) d.item?.cancel(); }); // a cancelled download's partial file is deleted
 app.on('window-all-closed', () => app.quit());
 app.on('will-quit', Private.stopTor);
 Object.assign(module.exports, {
-  closePopupsOf, createTab, startHtmlFull, endHtmlFull, active, showToast, offer, hideView, hideOverlays, EDIT_W,
-  EDIT_H, besides, sendState, ask, commands, buildMenu, createWindow, whenWindows
+  activate, coverScreen, startHtmlFull, endHtmlFull, active, checkReadable, leaveReader, showToast, offer, hideView,
+  hideOverlays, EDIT_W, EDIT_H, bookmarkMenu, besides, sendState, ask, commands, buildMenu, createWindow, whenWindows
 });

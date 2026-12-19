@@ -8,6 +8,7 @@ const S = require('./state');
 const Files = require('./files');
 const Win = require('./windows');
 const Guard = require('./guard');
+const Tabs = require('./tabs');
 const Autofill = require('./autofill');
 const Downloads = require('./downloads');
 const Player = require('./player');
@@ -123,7 +124,7 @@ function endPrivate(kind) {
   const s = sessionFor(kind);
   for (const d of S.downloads) if (d.ses === s) d.item?.cancel(); // like Chrome: a private download stops with its windows
   S.downloads = S.downloads.filter((d) => d.ses !== s);
-  Main.closePopupsOf(s);
+  Tabs.closePopupsOf(s);
   s.clearStorageData().catch(() => {});
   s.clearCache().catch(() => {});
   s.clearAuthCache().catch(() => {});
@@ -242,7 +243,7 @@ async function newTorIdentity(from) {
   }
   stopTor();
   const s = sessionFor('tor');
-  Main.closePopupsOf(s);
+  Tabs.closePopupsOf(s);
   await Promise.all([s.clearStorageData(), s.clearCache(), s.clearAuthCache(), s.closeAllConnections()].map((p) => p.catch(() => {})));
   try { await startTor(); } catch (e) { console.error('Tor failed to start:', e); }
   Main.createWindow({ bounds }, false, 'tor');
