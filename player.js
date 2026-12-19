@@ -2,6 +2,7 @@
 const { net: electronNet } = require('electron');
 const { ytTarget, playerUrl, ytKey } = require('./youtube');
 const S = require('./state');
+const Files = require('./files');
 const Main = require('./main');
 
 // Like DuckDuckGo's Duck Player: a YouTube video, Short or playlist opens in a page of Bastion's own,
@@ -55,7 +56,7 @@ function playerSet(u) {
   const yt = u.searchParams.get('yt'), rate = +u.searchParams.get('rate');
   if (yt) { S.store.ytPlayer = yt === 'ask' ? 'ask' : yt === 'on'; Main.buildMenu(); }
   if (RATES.includes(rate)) S.store.ytRate = rate;
-  Main.saveStore();
+  Files.saveStore();
   const to = u.searchParams.get('to') || '';
   return /^bastion:\/\/player\/|^https:\/\/www\.youtube\.com\//.test(to) ? new Response(null, { status: 302, headers: { Location: to } }) : new Response(null, { status: 204 });
 }
