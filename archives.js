@@ -1,12 +1,11 @@
 // Saved pages: opens Safari .webarchive files and serves saved pages, their files and YouTube stand-ins offline.
 const { app, dialog, net: electronNet } = require('electron');
-const path = require('path');
 const { pathToFileURL, fileURLToPath } = require('url');
+const path = require('path');
 const fs = require('fs');
 const { execFileSync } = require('child_process');
 const Win = require('./windows');
 const Tabs = require('./tabs');
-const Main = require('./main');
 
 // Chromium can't read Safari's .webarchive. Show its main page from a copy in Archives/, with the page's original address
 // as the base so links work. The images, styles and fonts saved in the archive go in <page>.json beside it, and the tab
@@ -14,7 +13,7 @@ const Main = require('./main');
 // The copy keeps its own file: origin, so the archive's scripts can't act as the site it was saved from.
 const ARCHIVES = path.join(app.getPath('userData'), 'Archives');
 function openWebarchive(file) {
-  Main.whenWindows(() => {
+  Win.whenWindows(() => {
     let page;
     try {
       const xml = execFileSync('plutil', ['-convert', 'xml1', '-o', '-', file], { encoding: 'utf8', maxBuffer: 2 ** 31 - 1 });

@@ -6,9 +6,9 @@ const { ElectronBlocker, Request, adsAndTrackingLists } = require('@ghostery/adb
 const { getDomain } = require('tldts-experimental');
 const S = require('./state');
 const Win = require('./windows');
+const Commands = require('./commands');
 const Private = require('./private');
 const Player = require('./player');
-const Main = require('./main');
 
 const hostOf = (u) => { try { return new URL(u).hostname; } catch { return ''; } };
 // Guard turned off in a private or Tor window only last until those windows close (privateAllow), so they leave no trace.
@@ -176,7 +176,7 @@ async function setupShields() {
     S.store.totalBlocked++;
     tab.log.unshift(url);
     tab.log.length = Math.min(tab.log.length, 200);
-    Main.sendState(tab.w);
+    Commands.sendState(tab.w);
   };
   const onBeforeRequest = blocker.onBeforeRequest;
   blocker.onBeforeRequest = (details, cb) => {
