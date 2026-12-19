@@ -240,6 +240,7 @@ function helpItems(getW) {
       if (Win.live(w)) dialog.showMessageBox(w.win, opts); else dialog.showMessageBox(opts);
     },
   },
+  { label: 'Welcome to Bastion', click: () => Settings.showSettings('welcome') },
   // What Bastion keeps and sends, its terms, and the licenses of the code it ships (in the app's Resources; beside main.js unpackaged).
   ...[['Privacy Notice', 'PRIVACY.md', app.getAppPath()], ['Terms of Use', 'TERMS.md', app.getAppPath()], ['Licenses', 'LICENSES.chromium.html', path.join(app.getAppPath(), 'node_modules/electron/dist')]]
     .map(([label, name, dev]) => ({ label, click: () => { const w = Win.live(getW()) ? getW() : Win.frontWindow(); if (w) Tabs.createTab(w, pathToFileURL(path.join(app.isPackaged ? process.resourcesPath : dev, name)).href); } })),
