@@ -7,6 +7,7 @@ const Win = require('./windows');
 const Guard = require('./guard');
 const Data = require('./data');
 const Wallpaper = require('./wallpaper');
+const Reading = require('./reading');
 const Autofill = require('./autofill');
 const Private = require('./private');
 const Player = require('./player');
@@ -183,7 +184,7 @@ function createTab(w, url, restore, lazy) {
   Player.watchPlayer(tab);
   wc.on('did-navigate-in-page', (_, url) => { if (Win.isNewTab(url) && url.endsWith('#wallpaper') && tab.w.kind === 'normal') Wallpaper.showWallpaperMenu(tab.w); }); // its Wallpaper button
   // Private and Tor windows leave no history and no favicon cache behind.
-  wc.on('did-navigate', (_, url) => { if (tab.reading) Main.leaveReader(tab); tab.readable = false; tab.blocked = 0; tab.log = []; tab.pdf = false; tab.frames = null; tab.cardParts = null; tab.favicon = S.favicons[Guard.hostOf(url)] || ''; if (!Private.isPrivate(tab.w)) Data.recordVisit(url, ''); Main.sendState(tab.w); });
+  wc.on('did-navigate', (_, url) => { if (tab.reading) Reading.leaveReader(tab); tab.readable = false; tab.blocked = 0; tab.log = []; tab.pdf = false; tab.frames = null; tab.cardParts = null; tab.favicon = S.favicons[Guard.hostOf(url)] || ''; if (!Private.isPrivate(tab.w)) Data.recordVisit(url, ''); Main.sendState(tab.w); });
   // Passwords: a page leaving after a password was typed may have signed in from script (see pwLeaving).
   const wcId = wc.id;
   wc.on('did-start-navigation', (d) => { if (d.isMainFrame && !d.isSameDocument) Autofill.pwLeaving(tab, wcId); });
@@ -197,7 +198,7 @@ function createTab(w, url, restore, lazy) {
     tab.favicon = icons[0] || ''; Main.sendState(tab.w); Data.cacheFavicon(wc.getURL(), tab.favicon);
   });
   for (const ev of ['page-title-updated', 'did-start-loading', 'did-stop-loading', 'did-navigate-in-page']) wc.on(ev, () => Main.sendState(tab.w));
-  for (const ev of ['dom-ready', 'did-stop-loading']) wc.on(ev, () => Main.checkReadable(tab)); // as soon as the text is in, and again once scripts filled it
+  for (const ev of ['dom-ready', 'did-stop-loading']) wc.on(ev, () => Reading.checkReadable(tab)); // as soon as the text is in, and again once scripts filled it
   // A PDF shows in the built-in viewer; the download button then offers to save it.
   wc.on('did-finish-load', () => wc.executeJavaScript('document.contentType').then((type) => {
     if (tab.pdf !== (type === 'application/pdf')) { tab.pdf = type === 'application/pdf'; Main.sendState(tab.w); }
@@ -308,7 +309,7 @@ function activate(id) {
   if (w.editView) Main.hideOverlays(w);
   for (const [tid, x] of w.tabs) x.view.setVisible(tid === id);
   layout(w);
-  Main.showReader(w);
+  Reading.showReader(w);
   Main.sendState(w);
 }
 
