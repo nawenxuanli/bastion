@@ -1,0 +1,41 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'">
+  <style>
+    /* Fits FIND_W x FIND_H (360 x 48) in main.js */
+    html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; color: #e8e8ec;
+      font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+    form { box-sizing: border-box; height: 100%; padding: 8px; background: #222327; border: 1px solid rgba(232, 233, 236, .1); border-radius: 12px;
+      display: flex; align-items: center; gap: 6px; }
+    input { flex: 1; min-width: 0; height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid rgba(232, 233, 236, .08); outline: 0;
+      background: #1a1b1e; color: #e6e7ea; font: inherit; }
+    input:focus { border-color: rgba(232, 233, 236, .24); }
+    input.none { border-color: #ff7b6b; }
+    #count { min-width: 56px; text-align: right; color: #9a9ba3; font-size: 12px; font-variant-numeric: tabular-nums; }
+    button { width: 30px; height: 30px; border: 0; border-radius: 8px; font: inherit; background: transparent; color: inherit; }
+    button:hover:not(:disabled) { background: #2e2f34; }
+    button:disabled { opacity: .35; }
+    @media (prefers-color-scheme: light) {
+      html, body { color: #1c1d20; }
+      form { background: #f7f7f8; border-color: rgba(24, 25, 28, .12); }
+      input { background: #ffffff; color: #1c1d20; border-color: rgba(24, 25, 28, .12); }
+      input:focus { border-color: rgba(24, 25, 28, .3); }
+      input.none { border-color: #a93420; }
+      #count { color: #5d5e66; }
+      button:hover:not(:disabled) { background: #e3e4e8; }
+    }
+  </style>
+</head>
+<body>
+  <form id="form" role="search">
+    <input id="text" spellcheck="false" placeholder="Find in page" aria-label="Find in page" aria-describedby="count">
+    <span id="count" role="status"></span>
+    <button type="button" id="prev" title="Previous (⇧⌘G)" aria-label="Previous match" disabled>↑</button>
+    <button type="button" id="next" title="Next (⌘G)" aria-label="Next match" disabled>↓</button>
+    <button type="button" id="close" title="Close (Esc)" aria-label="Close find bar">✕</button>
+  </form>
+  <script src="find.js"></script>
+</body>
+</html>

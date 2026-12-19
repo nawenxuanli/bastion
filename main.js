@@ -496,6 +496,68 @@ function watchPopup(win, tab) {
 }
 // Popups of a private or Tor session close with it, before its data is wiped.
 const closePopupsOf = (s) => { for (const b of BrowserWindow.getAllWindows()) if (b.webContents.session === s && ![...windows].some((w) => w.win === b)) b.close(); };
+// Error pages: what failed, in plain words, and what to try. A bad certificate has no "open anyway": Bastion never opens it.
+function errorText(code, desc, url, tor) {
+  const host = hostOf(url) || url;
+  const say = (title, text, hint = '') => ({ title, text, hint, code: desc || `Error ${code}` });
+  if (code <= -200 && code > -300) return say("This connection isn't private", `${host}'s security certificate can't be trusted, so someone could be pretending to be this site. Bastion didn't open it.`, "If your Mac's date and time are wrong, fix them and try again.");
+  if (tor && (code === -130 || code === -102)) return say("Can't reach the Tor network", 'Tor may still be connecting.', 'Wait a moment, then try again.');
+  if (code === -105 || code === -137) return say("Can't find this site", `Bastion couldn't find ${host}.`, 'Check the address for typos.');
+  if (code === -106) return say("You're offline", "Your Mac isn't connected to the internet.", 'Check your Wi-Fi or network, then try again.');
+  if (code === -20) return say('Guard blocked this page', `${host} is on one of Guard's block lists.`, 'To open it anyway, turn Guard off for this site in the Guard panel, then try again.');
+  if ([-7, -21, -100, -101, -102, -109, -118, -324].includes(code)) return say(`${host} isn't answering`, 'The site may be down, or your network may be blocking it.', 'Try again in a moment.');
+  return say("This page couldn't load", `Bastion couldn't open ${host}.`);
+}
+// Runs inside the error page (stringified), so it uses nothing from main.js.
+function renderError(e) {
+  const el = (tag, text, attrs = {}) => Object.assign(document.createElement(tag), { textContent: text }, attrs);
+  const style = el('style', `
+    :root { color-scheme: light dark; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #1a1b1e; color: #e8e8ec;
+      font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+    main { max-width: 520px; padding: 32px; }
+    h1 { margin: 0 0 12px; font-size: 24px; font-weight: 600; }
+    p { margin: 0 0 8px; color: #b8b9c0; }
+    code { display: block; margin: 16px 0 24px; color: #8a8b93; font-size: 12px; }
+    button { height: 34px; padding: 0 16px; border: 0; border-radius: 8px; background: #fb6a2c; color: #1c0e06; font: inherit; font-weight: 500; }
+    button:hover { filter: brightness(1.1); }
+    @media (prefers-color-scheme: light) { body { background: #f7f7f8; color: #1c1d20; } p { color: #4a4b52; } code { color: #6d6e76; } button { background: #ad3f0c; color: #fff; } }`);
+  const main = el('main', '');
+  main.append(el('h1', e.title), el('p', e.text), ...(e.hint ? [el('p', e.hint)] : []), el('code', e.code), el('button', 'Try Again', { onclick: () => location.reload() }));
+  document.head.replaceChildren(style);
+  document.title = e.title; // after the head is replaced, which holds the <title>
+  document.body.replaceChildren(main);
+  document.querySelector('button').focus();
+}
+// A toast about one tab (crashed, not responding) with a button that acts on it.
+function offerTab(tab, kind, text, run) {
+  offer(tab.w, kind, text, run, 'Reload', 60_000);
+  toastOffer.tab = tab;
+}
+
+// Find in Page (⌘F): a bar at the top right, over the page. ⌘G / ⇧⌘G or Return / Shift+Return move between matches.
+const FIND_W = 360;
+const FIND_H = 48; // must fit ui/find.html
+function placeFind(w) {
+  const [width] = w.win.getContentSize();
+  w.win.contentView.addChildView(w.findView); // re-adding raises it above tab views
+  w.findView.setBounds({ x: Math.max(8, width - FIND_W - 8), y: uiTop() + 6, width: FIND_W, height: FIND_H });
+}
+function showFind(w, step) {
+  if (!live(w) || !active(w)) return;
+  if (step && w.findView.getVisible() && w.lastFind) return active(w).findInPage(w.lastFind, { forward: step > 0, findNext: false });
+  hideOverlays(w);
+  placeFind(w);
+  w.findView.webContents.send('edit', { text: w.lastFind || '' });
+  w.findView.setVisible(true);
+  w.findView.webContents.focus();
+}
+function closeFind(w) {
+  if (!live(w) || !w.findView?.getVisible()) return;
+  active(w)?.stopFindInPage('keepSelection');
+  hideView(w, w.findView);
+  active(w)?.focus();
+}
 function createTab(w, url, restore, lazy) {
   // nodeIntegrationInSubFrames only runs the session's preloads (autofill, cosmetic filtering) in iframes too; sandboxed, they get no Node.
   const view = new WebContentsView({ webPreferences: { session: w.ses, sandbox: true, contextIsolation: true, nodeIntegrationInSubFrames: true } });
@@ -514,6 +576,24 @@ function createTab(w, url, restore, lazy) {
     return { action: 'deny' };
   });
   wc.on('did-create-window', (win) => watchPopup(win, tab));
+  wc.on('found-in-page', (_, r) => { if (tab.w.activeId === wc.id) tab.w.findView.webContents.send('edit', { matches: r.matches, active: r.activeMatchOrdinal }); });
+  wc.on('did-navigate', () => { tab.crashed = false; if (tab.w.activeId === wc.id) closeFind(tab.w); });
+  // A crashed page: offer Reload now, or reload when its tab is next shown. (Not a tab Bastion unloaded or restarted itself.)
+  wc.on('render-process-gone', (_, d) => {
+    if (wc.isDestroyed() || tabOf(wc.id) !== tab || d.reason === 'clean-exit') return;
+    if (tab.restarting) { tab.restarting = false; return; }
+    if (tab.w.activeId !== wc.id) { tab.crashed = true; return; }
+    offerTab(tab, 'crash', 'This page crashed.', () => wc.reload());
+  });
+  wc.on('unresponsive', () => {
+    if (tab.w.activeId === wc.id) offerTab(tab, 'hung', "This page isn't responding.", () => { tab.restarting = true; wc.forcefullyCrashRenderer(); wc.reload(); });
+  });
+  wc.on('responsive', () => { if (toastOffer?.kind === 'hung' && toastOffer.tab === tab) { clearTimeout(toastTimer); hideView(toastOffer.w, toastOffer.w.toastView); toastOffer = null; } });
+  // A page that can't load shows Chromium's empty error page; fill it in. Its address stays the one that failed, so Reload retries.
+  wc.on('did-fail-load', (_, code, desc, url, isMainFrame) => {
+    if (!isMainFrame || code === -3 || url === tab.fellBack || url === tab.upgraded?.to) return; // -3: stopped or replaced; the others: Guard retries over http
+    wc.executeJavaScript(`(${renderError})(${JSON.stringify(errorText(code, desc, url, tab.w.kind === 'tor'))})`).catch(() => {});
+  });
   wc.on('focus', () => hideOverlays(tab.w)); // clicking into the page closes overlays
   // HTML fullscreen (a video's fullscreen button): Electron makes the window fullscreen; the page covers the tabs and toolbar
   // (from the permission request: see watchFullscreen) until it leaves.
@@ -794,6 +874,8 @@ function activate(id) {
   const { w } = t;
   const prev = w.tabs.get(w.activeId);
   if (prev) prev.lastActive = Date.now();
+  if (prev !== t) closeFind(w); // the find bar searches one tab
+  if (t.crashed) { t.crashed = false; t.view.webContents.reload(); } // crashed while in the background: reload on return
   w.activeId = id;
   if (t.group && w.groups.get(t.group)?.collapsed) w.groups.get(t.group).collapsed = false; // a tab shows: its group opens
   if (t.later) { restoreInto(t.view.webContents, t.later); t.later = null; }
@@ -977,6 +1059,7 @@ function createSuggestView(w) {
   w.suggestView = createOverlay(w, 'suggest.html');
   w.editView = createOverlay(w, 'bookmark-edit.html');
   w.dlView = createOverlay(w, 'dl-address.html');
+  w.findView = createOverlay(w, 'find.html');
   w.toastView = createOverlay(w, 'toast.html');
   w.tabSearchView = createOverlay(w, 'tabsearch.html');
   w.tabSearchView.webContents.on('blur', () => { w.tabSearchHidden = Date.now(); hideView(w, w.tabSearchView); }); // click elsewhere closes it
@@ -1509,6 +1592,14 @@ const commands = {
   closeEditor: (_, w) => hideView(w, w.editView),
   downloadAddresses: (text, w) => { hideView(w, w.dlView); downloadAddresses(w, String(text || '')); },
   closeDownloadPanel: (_, w) => hideView(w, w.dlView),
+  findInPage: ({ text, forward, next }, w) => {
+    const wc = active(w);
+    if (!wc) return;
+    w.lastFind = String(text || '');
+    if (!w.lastFind) { wc.stopFindInPage('clearSelection'); return; }
+    wc.findInPage(w.lastFind, { forward: forward !== false, findNext: !next }); // findNext: true starts a new search
+  },
+  closeFind: (_, w) => closeFind(w),
   profileMenu: (at, w) => Menu.buildFromTemplate(profileItems(() => w)).popup({ window: w.win, x: Math.round(at?.x ?? 100), y: Math.round(at?.y ?? 80) }),
   editProfile: ({ title, folder } = {}, w) => {
     hideView(w, w.editView);
@@ -1760,7 +1851,7 @@ function reloadKeepingPanel(w) {
 }
 // Only a window's own UI and overlays may send commands, and they act on that window.
 ipcMain.on('cmd', (e, name, arg) => {
-  const w = [...windows].find((x) => live(x) && [x.win.webContents, x.suggestView?.webContents, x.editView?.webContents, x.dlView?.webContents, x.toastView?.webContents, x.tabSearchView?.webContents].includes(e.sender));
+  const w = [...windows].find((x) => live(x) && [x.win.webContents, x.suggestView?.webContents, x.editView?.webContents, x.dlView?.webContents, x.findView?.webContents, x.toastView?.webContents, x.tabSearchView?.webContents].includes(e.sender));
   if (w) commands[name]?.(arg, w);
 });
 
@@ -1867,6 +1958,7 @@ function fileItems(getW) {
     { label: 'Download Addresses…', accelerator: 'Shift+CmdOrCtrl+L', click: () => showDownloadPanel(getW()) },
     { label: 'Passwords & Autofill', accelerator: 'Alt+CmdOrCtrl+P', click: () => { const w = getW(); if (w && w.panel !== 'passwords') commands.togglePanel('passwords', w); } },
     { label: 'Open Location', accelerator: 'CmdOrCtrl+L', click: () => { const w = getW(); if (!w) return; w.win.webContents.focus(); w.win.webContents.send('focus-url'); } },
+    { label: 'Print…', accelerator: 'CmdOrCtrl+P', click: () => active(getW())?.print({}, () => {}) }, // the macOS dialog's PDF menu saves as PDF
   ];
 }
 
@@ -1889,6 +1981,10 @@ function editItems() {
     { role: 'pasteAndMatchStyle' },
     { role: 'delete' },
     { role: 'selectAll' },
+    { type: 'separator' },
+    { label: 'Find…', accelerator: 'CmdOrCtrl+F', click: () => showFind(focusedW()) },
+    { label: 'Find Next', accelerator: 'CmdOrCtrl+G', click: () => showFind(focusedW(), 1) },
+    { label: 'Find Previous', accelerator: 'Shift+CmdOrCtrl+G', click: () => showFind(focusedW(), -1) },
   ];
 }
 
@@ -2180,7 +2276,7 @@ function createWindow(saved = {}, empty = false, kind = 'normal') {
     if (w.htmlExit) endHtmlFull(w); // the page already left: show the tabs now the animation is done
     else if (w.htmlFull) active(w)?.executeJavaScript('document.exitFullscreen()', true).catch(() => {});
   });
-  w.win.on('resize', () => { layout(w); hideOverlays(w); hideView(w, w.toastView); hideView(w, w.tabSearchView); });
+  w.win.on('resize', () => { layout(w); hideOverlays(w); hideView(w, w.toastView); hideView(w, w.tabSearchView); if (w.findView.getVisible()) placeFind(w); });
   w.win.on('close', () => { // tabs are still there; closing the last tab saves an empty session
     if (quitting || isPrivate(w)) return; // private and Tor windows can't be reopened
     if ([...windows].filter((x) => !isPrivate(x)).length === 1) return saveSession();
@@ -2193,7 +2289,7 @@ function createWindow(saved = {}, empty = false, kind = 'normal') {
   w.win.on('closed', () => {
     windows.delete(w);
     for (const t of w.tabs.values()) t.view.webContents.close(); // stop its pages, sound included
-    for (const v of [w.suggestView, w.editView, w.dlView, w.toastView, w.tabSearchView]) v?.webContents.close();
+    for (const v of [w.suggestView, w.editView, w.dlView, w.findView, w.toastView, w.tabSearchView]) v?.webContents.close();
     w.tabs.clear();
     if (toastOffer?.w === w) { clearTimeout(toastTimer); toastOffer = null; }
     if (lastW === w) lastW = [...windows].pop() || null;
