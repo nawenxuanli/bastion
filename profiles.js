@@ -6,6 +6,8 @@ const { spawn } = require('child_process');
 const Boot = require('./boot');
 const Files = require('./files');
 const Win = require('./windows');
+const Tabs = require('./tabs');
+const Overlays = require('./overlays');
 const Main = require('./main');
 
 const PROFILE_COLORS = { Orange: '#e0561a', Blue: '#3b7ddd', Green: '#2e9e6a', Purple: '#8a5cd8', Pink: '#d64f8c', Teal: '#1f9aa5', Yellow: '#b8900f', Grey: '#6f7179' };
@@ -24,7 +26,7 @@ const saveProfiles = (list) => { Files.writeJson(profilesFile, list); myProfile 
 
 // Opening another profile starts its process, or (single-instance lock) has its running process open a window.
 function openProfile(id, from) {
-  if (id === Boot.PROFILE) return Main.createWindow(Main.besides(from));
+  if (id === Boot.PROFILE) return Main.createWindow(Tabs.besides(from));
   // shortcut: each open profile is its own process, so it gets its own Dock icon; one process for all would mean per-profile state everywhere
   const args = [...(process.defaultApp ? [app.getAppPath()] : []), ...process.argv.filter((a) => a.startsWith('--user-data-dir=')), `--profile=${id}`];
   spawn(process.execPath, args, { detached: true, stdio: 'ignore' }).unref();
@@ -55,10 +57,10 @@ function deleteProfile(id, w) {
 function showProfileEditor(w) {
   if (!Win.live(w)) return;
   const p = thisProfile();
-  Main.hideOverlays(w);
+  Overlays.hideOverlays(w);
   const [width] = w.win.getContentSize();
   w.win.contentView.addChildView(w.editView);
-  w.editView.setBounds({ x: Math.max(8, width - Main.EDIT_W - 8), y: Win.uiTop() - 4, width: Main.EDIT_W, height: Main.EDIT_H });
+  w.editView.setBounds({ x: Math.max(8, width - Overlays.EDIT_W - 8), y: Win.uiTop() - 4, width: Overlays.EDIT_W, height: Overlays.EDIT_H });
   w.editView.webContents.send('edit', { profile: true, title: p.name, folder: p.color, tree: Object.entries(PROFILE_COLORS).map(([name, id]) => ({ name, id, depth: 0 })) });
   w.editView.setVisible(true);
   w.editView.webContents.focus();

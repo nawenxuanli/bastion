@@ -4,6 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const Win = require('./windows');
 const Tabs = require('./tabs');
+const Toast = require('./toast');
 const Main = require('./main');
 
 // Mozilla Readability (as in Firefox's Reader View) reads a copy of the page, inside a function so it leaves nothing
@@ -33,7 +34,7 @@ async function toggleReader(w) {
   const a = await wc.mainFrame.executeJavaScript(`(() => { ${READABILITY}
 ; const a = new Readability(document.cloneNode(true)).parse();
   return a && { title: String(a.title || ''), byline: String(a.byline || ''), siteName: String(a.siteName || ''), content: String(a.content || ''), length: +a.length || 0 }; })()`).catch(() => null);
-  if (!a?.content || Win.tabOf(wc.id) !== tab) return Main.showToast(tab.w, 'No article found on this page', '');
+  if (!a?.content || Win.tabOf(wc.id) !== tab) return Toast.showToast(tab.w, 'No article found on this page', '');
   tab.reading = { ...a, minutes: Math.max(1, Math.round((a.length || 0) / 1300)) }; // ~5.5 characters a word, 230 words a minute
   showReader(tab.w);
   Main.sendState(tab.w);
