@@ -3,6 +3,7 @@ const { app, BrowserWindow, nativeTheme } = require('electron');
 const path = require('path');
 const S = require('./state');
 const Files = require('./files');
+const Win = require('./windows');
 const Updater = require('./updater');
 const Import = require('./import');
 const Main = require('./main');
@@ -47,8 +48,8 @@ const settingsCommands = {
   },
   makeDefault: () => { app.setAsDefaultProtocolClient('http'); app.setAsDefaultProtocolClient('https'); setTimeout(() => { Main.buildMenu(); sendSettings(); }, 1500); }, // macOS asks first
   checkForUpdates: () => Updater.checkForUpdates(true),
-  importBrowserData: () => Import.importBrowserData(Main.frontWindow()),
-  importPasswords: () => Import.importPasswords(Main.frontWindow()),
+  importBrowserData: () => Import.importBrowserData(Win.frontWindow()),
+  importPasswords: () => Import.importPasswords(Win.frontWindow()),
 };
 
 Object.assign(module.exports, { showSettings, settingsCommands });

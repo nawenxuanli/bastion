@@ -7,6 +7,7 @@ const U = require('./update');
 const Boot = require('./boot');
 const S = require('./state');
 const Files = require('./files');
+const Win = require('./windows');
 const Main = require('./main');
 
 // New versions are published as GitHub releases of the repository named in package.json ("repository"). Bastion asks
@@ -46,7 +47,7 @@ async function checkForUpdates(asked) {
   const { response } = await dialog.showMessageBox({ type: 'info', message: `Bastion ${version} is available.`, detail: `You have version ${app.getVersion()}.`,
     buttons, defaultId: 0, cancelId: buttons.length - 1 });
   if (buttons[response] === 'Install and Restart') installUpdate(release, version);
-  else if (buttons[response] === 'Open Release Page' && /^https:\/\/github\.com\//.test(release.html_url || '')) { const w = Main.frontWindow(); if (w) Main.createTab(w, release.html_url); else shell.openExternal(release.html_url); }
+  else if (buttons[response] === 'Open Release Page' && /^https:\/\/github\.com\//.test(release.html_url || '')) { const w = Win.frontWindow(); if (w) Main.createTab(w, release.html_url); else shell.openExternal(release.html_url); }
   else { S.store.updateSkipped = version; Files.saveStore(); }
 }
 // Install and Restart: see update.js. Only for the packaged app, with the release key inside it, in a folder Bastion may
@@ -60,7 +61,7 @@ function canSelfInstall(release) {
 }
 const plistValue = (app, key) => execFileSync('/usr/libexec/PlistBuddy', ['-c', `Print :${key}`, path.join(app, 'Contents', 'Info.plist')], { encoding: 'utf8' }).trim();
 async function installUpdate(release, version) {
-  const bundle = appBundle(), assets = U.releaseAssets(release), w = Main.frontWindow();
+  const bundle = appBundle(), assets = U.releaseAssets(release), w = Win.frontWindow();
   // Another profile running from this app would lose its files mid-run when the app is swapped.
   let others = [];
   try { others = execFileSync('pgrep', ['-f', `^${bundle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/Contents/MacOS/Bastion( |$)`], { encoding: 'utf8' }).split('\n').filter((p) => p && Number(p) !== process.pid); } catch {} // pgrep exits 1 when none match
@@ -85,7 +86,7 @@ async function installUpdate(release, version) {
     app.quit(); // the script swaps the app once this process has gone, then opens it
   } catch (e) {
     if (work) fs.rmSync(work, { recursive: true, force: true });
-    if (Main.live(w)) Main.hideView(w, w.toastView);
+    if (Win.live(w)) Main.hideView(w, w.toastView);
     dialog.showMessageBox({ type: 'warning', message: "Bastion couldn't install the update.", detail: e.message });
   }
 }
