@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bastion-smoke-'));
@@ -29,9 +30,11 @@ const site = `http://127.0.0.1:${server.address().port}`;
 const port = 9400 + Math.floor(Math.random() * 400);
 const closed = await new Promise((r) => { const s = http.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); }); // free: nothing listens
 
-const electron = path.join(root, 'node_modules', '.bin', 'electron');
+// The Electron binary itself: node_modules/.bin/electron is a Node wrapper that starts it as a child, so killing the
+// wrapper left the app running (and the crash check never crashed anything).
+const electron = createRequire(import.meta.url)('electron');
 const start = (...urls) => spawn(electron, ['.', `--user-data-dir=${path.join(tmp, 'profile')}`, `--remote-debugging-port=${port}`, ...urls],
-  { cwd: root, env: { ...process.env, BASTION_DOWNLOAD_DIR: dl }, stdio: 'ignore' });
+  { cwd: root, env: { ...process.env, BASTION_DOWNLOAD_DIR: dl, BASTION_UPDATE_API: `${site}/no-release` }, stdio: 'ignore' });
 async function targets() { try { return await (await fetch(`http://127.0.0.1:${port}/json`)).json(); } catch { return []; } }
 async function waitFor(fn, ms = 30_000) { const end = Date.now() + ms; let v; while (Date.now() < end) { if ((v = await fn())) return v; await sleep(300); } return v; }
 async function attach(match) {
@@ -68,10 +71,10 @@ try {
 
   await sleep(2500); // the session is saved about a second after a change
   app.kill('SIGKILL');
-  await waitFor(async () => !(await targets()).length, 10_000);
+  const crashed = await waitFor(async () => !(await targets()).length, 10_000);
   app = start();
   const back = await attach((u) => u.startsWith(`${site}/page`));
-  check('tabs come back after a crash', !!back);
+  check('tabs come back after a crash', crashed && !!back, crashed ? '' : 'the app was still running');
   back?.close();
 } catch (e) {
   check('no unexpected error', false, e.message);
