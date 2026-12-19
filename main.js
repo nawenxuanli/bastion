@@ -1,9 +1,8 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, session, Menu, dialog, webContents, clipboard, nativeImage, powerMonitor, nativeTheme, protocol } = require('electron');
+const { app, BrowserWindow, ipcMain, session, Menu, dialog, webContents, nativeImage, powerMonitor, nativeTheme, protocol } = require('electron');
 // bastion://player/<id>: the YouTube player page (see "YouTube player"). Standard and secure, so it can embed YouTube.
 protocol.registerSchemesAsPrivileged([{ scheme: 'bastion', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 const path = require('path');
 const { pathToFileURL } = require('url');
-const { rankSuggestions } = require('./suggest');
 const B = require('./bookmarks');
 const Boot = require('./boot');
 const S = require('./state');
@@ -15,6 +14,8 @@ const Wallpaper = require('./wallpaper');
 const Tabs = require('./tabs');
 const Groups = require('./groups');
 const Reading = require('./reading');
+const Overlays = require('./overlays');
+const Toast = require('./toast');
 const Autofill = require('./autofill');
 const Downloads = require('./downloads');
 const Private = require('./private');
@@ -24,361 +25,6 @@ const Updater = require('./updater');
 const Settings = require('./settings');
 const Import = require('./import');
 const Archives = require('./archives');
-
-// ---------- address bar suggestions ----------
-function createOverlay(w, file) {
-  const view = new WebContentsView({ webPreferences: { preload: path.join(__dirname, 'ui', 'preload.js'), sandbox: true, contextIsolation: true } });
-  view.setBackgroundColor('#00000000');
-  view.setVisible(false);
-  view.webContents.loadFile(path.join(__dirname, 'ui', file));
-  w.win.contentView.addChildView(view);
-  return view;
-}
-function createSuggestView(w) {
-  w.suggestView = createOverlay(w, 'suggest.html');
-  w.editView = createOverlay(w, 'bookmark-edit.html');
-  w.dlView = createOverlay(w, 'dl-address.html');
-  w.findView = createOverlay(w, 'find.html');
-  w.toastView = createOverlay(w, 'toast.html');
-  w.tabSearchView = createOverlay(w, 'tabsearch.html');
-  w.tabSearchView.webContents.on('blur', () => { w.tabSearchHidden = Date.now(); hideView(w, w.tabSearchView); }); // click elsewhere closes it
-}
-
-// Tab search (⇧⌘A): the open tabs of every window of this kind, then (normal windows) recently closed tabs.
-const TS_W = 360, TS_H = 440; // the popup fills this, ui/tabsearch.html
-function tabSearchItems(w, reset) {
-  const tabs = [...Win.windows].filter((x) => Win.live(x) && x.kind === w.kind).flatMap((x) => [...x.tabs].map(([id, t]) => {
-    const page = t.later ? t.later.entries[t.later.index] || {} : { title: t.view.webContents.getTitle(), url: t.view.webContents.getURL() };
-    const url = Win.isNewTab(page.url || '') ? '' : page.url || '';
-    return { id, title: page.title || url || 'New Tab', url, icon: S.favicons[Guard.hostOf(url)] || '', active: x === w && id === w.activeId };
-  }));
-  // reopenTab(i) always picks from closedTabs, so private and Tor windows list none (⇧⌘T reopens theirs)
-  const closed = Private.isPrivate(w) ? [] : S.closedTabs.map((t, i) => {
-    const p = t.entries[t.index] || {};
-    return { i, title: p.title || p.url || 'Tab', url: p.url || '', icon: S.favicons[Guard.hostOf(p.url)] || '' };
-  }).reverse().slice(0, 10);
-  return { tabs, closed, reset };
-}
-async function showTabSearch(w) {
-  if (!Win.live(w)) return;
-  if (w.tabSearchView.getVisible()) return hideView(w, w.tabSearchView);
-  if (Date.now() - (w.tabSearchHidden || 0) < 300) return; // the button click that just closed it by blurring it
-  const [left, right, bottom] = await w.win.webContents.executeJavaScript(
-    "(() => { const r = document.getElementById('tabsearch').getBoundingClientRect(); return [r.left, r.right, r.bottom]; })()");
-  const [width, height] = w.win.getContentSize();
-  const vertical = S.store.verticalTabs;
-  const x = Math.max(8, Math.min(vertical ? left : right - TS_W, width - TS_W - 8));
-  const y = Math.max(8, Math.min(bottom + 4, height - TS_H - 8));
-  w.win.contentView.addChildView(w.tabSearchView); // re-adding raises it above tab views
-  w.tabSearchView.setBounds({ x: Math.round(x), y: Math.round(y), width: TS_W, height: TS_H });
-  w.tabSearchView.webContents.send('tab-search', tabSearchItems(w, true));
-  w.tabSearchView.setVisible(true);
-  w.tabSearchView.webContents.focus();
-}
-
-// Shown without taking focus, so typing elsewhere carries on.
-function showToast(w, text, action, ms = Win.TOAST_MS) {
-  if (!Win.live(w)) return;
-  if (S.toastOffer?.w && S.toastOffer.w !== w) hideView(S.toastOffer.w, S.toastOffer.w.toastView); // one toast at a time
-  const [width, h] = w.win.getContentSize();
-  w.win.contentView.addChildView(w.toastView);
-  w.toastView.setBounds({ x: Math.round((width - Win.TOAST_W) / 2), y: h - Win.TOAST_H - 16, width: Win.TOAST_W, height: Win.TOAST_H });
-  w.toastView.webContents.send('toast', { text, action });
-  w.toastView.setVisible(true);
-  clearTimeout(S.toastTimer);
-  S.toastTimer = setTimeout(() => { S.toastOffer = null; hideView(w, w.toastView); }, ms);
-}
-function offer(w, kind, text, run, label = kind === 'undo' ? 'Undo' : 'Redo', ms) {
-  showToast(w, text, label, ms);
-  S.toastOffer = { kind, run, w };
-}
-// After a delete: Undo runs `restore`, then offers Redo, which runs `again` (the delete itself, re-offering Undo).
-const offerUndo = (w, text, restore, again) => offer(w, 'undo', text, () => {
-  restore();
-  offer(Win.live(w) ? w : Win.focusedW(), 'redo', text.replace(/^(Deleted|Cleared)/, 'Restored').replace(/ from history$/, ' to history'), again);
-});
-function runPending(kind) {
-  const p = S.toastOffer;
-  if (!p || (kind && p.kind !== kind)) return false;
-  clearTimeout(S.toastTimer);
-  hideView(p.w, p.w.toastView);
-  S.toastOffer = null;
-  p.run();
-  return true;
-}
-
-// Delete the history entries `drop` matches, with Undo putting them back in time order.
-function deleteHistory(w, drop, text) {
-  const removed = S.history.filter(drop);
-  if (!removed.length) return;
-  S.history = S.history.filter((h) => !drop(h));
-  Data.saveHistory();
-  Data.sendLists();
-  offerUndo(w, text, () => {
-    const have = new Set(S.history.map((h) => h.time));
-    S.history = [...S.history, ...removed.filter((h) => !have.has(h.time))].sort((a, b) => b.time - a.time);
-    Data.saveHistory();
-    Data.sendLists();
-  }, () => deleteHistory(Win.live(w) ? w : Win.focusedW(), drop, text));
-}
-
-// A hidden view that still holds keyboard focus swallows the next click in the window, so hand focus back to the toolbar.
-function hideView(w, view) {
-  if (!Win.live(w) || !view?.getVisible()) return;
-  const hadFocus = view.webContents.isFocused();
-  view.setVisible(false);
-  view.setBounds({ x: 0, y: 0, width: 0, height: 0 }); // hidden views still swallow native drags over their area
-  if (hadFocus) w.win.webContents.focus();
-}
-
-function hideOverlays(w) {
-  showSuggestions(w, null);
-  hideView(w, w.editView);
-  hideView(w, w.dlView);
-}
-
-// Bookmark editor popover, shown under the star after bookmarking.
-const EDIT_W = 320;
-const EDIT_H = 214; // must fit ui/bookmark-edit.html
-// Right-click menu for a bookmark anywhere: bar, folder menus, panel, new-tab tiles.
-function bookmarkMenu(w, url) {
-  if (!S.bookmarks.some((b) => b.url === url)) return;
-  Menu.buildFromTemplate([
-    { label: 'Open in New Tab', click: () => { showSuggestions(w, null); Tabs.createTab(w, url); } },
-    { label: 'Edit…', click: () => showEditor(w, url) },
-    { type: 'separator' },
-    { label: 'Delete', click: () => { showSuggestions(w, null); commands.removeBookmark(url, w); } },
-  ]).popup({ window: w.win });
-}
-
-// Right-click menu for an address-bar suggestion; the list refreshes after a delete.
-function suggestMenu(w, url) {
-  const bm = S.bookmarks.some((b) => b.url === url);
-  const seen = S.history.some((h) => h.url === url);
-  if (!bm && !seen) return;
-  const refresh = () => showSuggestions(w, w.lastSuggest);
-  Menu.buildFromTemplate([
-    { label: 'Open in New Tab', click: () => { showSuggestions(w, null); Tabs.createTab(w, url); } },
-    { type: 'separator' },
-    ...(bm ? [{ label: 'Edit Bookmark…', click: () => showEditor(w, url) },
-      { label: 'Delete Bookmark', click: () => { commands.removeBookmark(url, w); refresh(); } }] : []),
-    ...(seen ? [{ label: 'Delete from History', click: () => {
-      // every visit, since the suggestion stands for all of them
-      deleteHistory(w, (h) => h.url === url, `Deleted ${Guard.hostOf(url) || url} from history`);
-      refresh();
-    } }] : []),
-  ]).popup({ window: w.win });
-}
-
-// Right-click menu for one visit in the history panel.
-function historyMenu(w, time) {
-  const h = S.history.find((x) => x.time === time);
-  if (!h) return;
-  Menu.buildFromTemplate([
-    { label: 'Open in New Tab', click: () => Tabs.createTab(w, h.url) },
-    { type: 'separator' },
-    { label: 'Delete from History', click: () => commands.removeHistory(time, w) },
-  ]).popup({ window: w.win });
-}
-
-// Copy opens right after the original with the same back/forward history.
-function duplicateTab(id) {
-  const t = Win.tabOf(id);
-  if (!t) return;
-  const { w } = t;
-  const s = Tabs.navState(t);
-  const fresh = !t.later && Win.isNewTab(t.view.webContents.getURL());
-  const newId = Tabs.createTab(w, null, fresh || !s.entries.length ? null : { ...s, pinned: t.pinned });
-  w.tabs.get(newId).group = t.group;
-  Tabs.moveNewestTabTo(w, [...w.tabs.keys()].indexOf(id) + 1);
-  Tabs.sortPinned(w);
-  Tabs.activate(newId);
-}
-
-// Switch to `keep` first if the active tab is going, so closing never loads unloaded tabs in between.
-// Right to left, so each closed tab's saved position stays right and ⇧⌘T puts them back in order.
-function closeTabs(keep, ids) {
-  const t = Win.tabOf(keep);
-  if (!t) return;
-  if (ids.includes(t.w.activeId)) Tabs.activate(keep);
-  for (const id of [...ids].reverse()) Tabs.closeTab(id);
-}
-// Pinned tabs are left out of bulk closing.
-const unpinned = (w, ids) => ids.filter((x) => !w.tabs.get(x).pinned);
-const tabsRightOf = (w, id) => unpinned(w, [...w.tabs.keys()].slice([...w.tabs.keys()].indexOf(id) + 1));
-const otherTabs = (w, id) => unpinned(w, [...w.tabs.keys()].filter((x) => x !== id));
-
-function newTabRightOf(id) {
-  const t = Win.tabOf(id);
-  if (!t) return;
-  const { w } = t;
-  w.tabs.get(Tabs.createTab(w)).group = t.group; // joins the tab's group, if any
-  Tabs.moveNewestTabTo(w, [...w.tabs.keys()].indexOf(id) + 1);
-  Tabs.sortPinned(w); // right of a pinned tab means after the pinned group
-  sendState(w);
-}
-
-// An unloaded tab loads its saved page in the background instead.
-function reloadTab(id) {
-  const t = Win.tabOf(id);
-  if (!t) return;
-  if (!t.later) return t.view.webContents.reload();
-  Tabs.restoreInto(t.view.webContents, t.later);
-  t.later = null;
-  sendState(t.w);
-}
-
-function toggleMute(id) {
-  const t = Win.tabOf(id);
-  if (!t) return;
-  t.view.webContents.setAudioMuted(!t.view.webContents.isAudioMuted());
-  sendState(t.w);
-}
-
-// A new window opens a little down and right of `w`, so it doesn't hide it exactly.
-const besides = (w) => (Win.live(w) ? { bounds: { ...w.win.getBounds(), x: w.win.getBounds().x + 30, y: w.win.getBounds().y + 30 } } : {});
-
-// The tab keeps its page, history and state: only its view changes window.
-function moveTabToNewWindow(id) {
-  const t = Win.tabOf(id);
-  if (!t || t.w.tabs.size < 2) return;
-  const from = t.w;
-  const to = createWindow(besides(from), true, from.kind); // same kind: the page's session can't change
-  const ids = [...from.tabs.keys()];
-  const idx = ids.indexOf(id);
-  from.win.contentView.removeChildView(t.view);
-  from.tabs.delete(id);
-  to.win.contentView.addChildView(t.view);
-  to.tabs.set(id, t);
-  t.w = to;
-  t.pinned = false; // a pinned tab alone in a window would be just an icon
-  t.group = undefined;
-  Tabs.sortPinned(from);
-  if (id === from.activeId) Tabs.activate(ids[idx + 1] ?? ids[idx - 1]);
-  else sendState(from);
-  Tabs.activate(id);
-}
-
-// at: { x, y } in the window, or omitted for the mouse position.
-function tabMenu(id, at) {
-  const t = Win.tabOf(id);
-  if (!t) return;
-  const { w } = t;
-  const s = Tabs.navState(t);
-  const page = s.entries[s.index] || {};
-  const url = page.url || '';
-  const marked = S.bookmarks.some((b) => b.url === url);
-  Menu.buildFromTemplate([
-    { label: 'New Tab to the Right', click: () => newTabRightOf(id) },
-    ...Groups.tabGroupItems(t, id),
-    { label: 'Reload Tab', click: () => reloadTab(id) },
-    { type: 'separator' },
-    { label: t.pinned ? 'Unpin Tab' : 'Pin Tab', click: () => Tabs.togglePin(id) },
-    { label: t.view.webContents.isAudioMuted() ? 'Unmute Tab' : 'Mute Tab', click: () => toggleMute(id) },
-    { label: 'Duplicate Tab', click: () => duplicateTab(id) },
-    { label: 'Move Tab to New Window', enabled: w.tabs.size > 1, click: () => moveTabToNewWindow(id) },
-    { label: 'Copy Link', enabled: /^https?:/.test(url), click: () => clipboard.writeText(url) },
-    marked
-      ? { label: 'Remove Bookmark', click: () => commands.removeBookmark(url, w) }
-      : { label: 'Bookmark Tab', enabled: /^https?:/.test(url), click: () => Data.applyBookmarks(B.addBookmark(Data.bmState(), url, t.later ? page.title : t.view.webContents.getTitle())) },
-    { label: 'Unload Tab', enabled: Tabs.canUnload(id), click: () => Tabs.unloadTab(id, true) },
-    { type: 'separator' },
-    { label: 'Close Tab', click: () => Tabs.closeTab(id) },
-    { label: 'Close Other Tabs', enabled: otherTabs(w, id).length > 0, click: () => closeTabs(id, otherTabs(w, id)) },
-    { label: 'Close Tabs to the Right', enabled: tabsRightOf(w, id).length > 0, click: () => closeTabs(id, tabsRightOf(w, id)) },
-    { type: 'separator' },
-    { label: S.store.verticalTabs ? 'Use Horizontal Tabs' : 'Use Vertical Tabs', click: () => commands.toggleVerticalTabs() },
-  ]).popup({ window: w.win, ...at });
-}
-
-// ⌥⌘T: the active tab's right-click menu, just below that tab.
-async function showActiveTabMenu(w) {
-  if (!Win.live(w) || w.activeId == null) return;
-  const id = w.activeId;
-  const r = await w.win.webContents.executeJavaScript("(() => { const r = document.querySelector('.tab.active')?.getBoundingClientRect(); return r && [r.left, r.bottom]; })()").catch(() => null);
-  if (Win.live(w)) tabMenu(id, r ? { x: Math.round(r[0]), y: Math.round(r[1]) } : { x: 8, y: Win.uiTop() - 4 });
-}
-
-function showEditor(w, url) {
-  const bm = S.bookmarks.find((b) => b.url === url);
-  if (!bm || !Win.live(w)) return;
-  showSuggestions(w, null);
-  const [width] = w.win.getContentSize();
-  w.win.contentView.addChildView(w.editView);
-  w.editView.setBounds({ x: Math.max(8, width - EDIT_W - 116), y: Win.uiTop() - 4, width: EDIT_W, height: EDIT_H });
-  w.editView.webContents.send('edit', { url: bm.url, title: bm.title, folder: bm.folder || '', tree: B.folderTree(S.folders) });
-  w.editView.setVisible(true);
-  w.editView.webContents.focus();
-}
-
-// The overlay serves both address bar suggestions and bookmark-bar folder menus.
-// selected: row to highlight (-1 for none).
-function showOverlay(w, items, rect, selected = -1) {
-  if (!items.length) return hideView(w, w.suggestView);
-  items = items.map((i) => ({ ...i, icon: S.favicons[Guard.hostOf(i.url)] || '' }));
-  w.win.contentView.addChildView(w.suggestView); // re-adding raises it above tab views
-  w.suggestView.setBounds({ x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: items.length * Win.SUGGEST_ROW + Win.SUGGEST_PAD });
-  w.suggestView.webContents.send('suggestions', { items, selected });
-  w.suggestView.setVisible(true);
-}
-
-// w.lastSuggest: last address-bar query, to refresh the list after a delete
-function showSuggestions(w, arg) {
-  if (!Win.live(w)) return;
-  w.openFolder = null;
-  if (arg?.query) w.lastSuggest = arg;
-  w.suggestions = arg?.query ? rankSuggestions(arg.query, S.bookmarks, S.history) : [];
-  w.win.webContents.send('suggestions', w.suggestions);
-  showOverlay(w, w.suggestions, arg?.rect);
-}
-
-// arg: { id, rect } from the bar (second click on the same folder closes it), or { id, keep: true } from a subfolder row.
-// arg.select: 0 to highlight the first row (opened from the keyboard).
-function showFolderMenu(w, arg) {
-  const id = arg && (arg.keep || w.openFolder !== arg.id) ? arg.id : null;
-  if (arg?.rect) w.folderRect = arg.rect;
-  showSuggestions(w, null);
-  if (id === null || !w.folderRect) return;
-  w.openFolder = id;
-  const items = [
-    ...S.folders.filter((f) => f.parent === id).map((f) => ({ folderId: f.id, title: f.name, url: '' })),
-    ...S.bookmarks.filter((b) => b.folder === id).map((b) => ({ ...b, bookmarked: true })),
-  ];
-  if (!items.length) items.push({ title: '(empty folder)', url: '', empty: true });
-  showOverlay(w, items, w.folderRect, items[0].empty ? -1 : arg.select ?? -1);
-  w.suggestView.webContents.focus(); // arrow keys, Return and Esc go to the menu (suggest.js)
-}
-
-// ← in the folder menu: up to the parent folder, or at the top level the previous folder on the bar.
-function folderMenuBack(w) {
-  const parent = S.folders.find((f) => f.id === w.openFolder)?.parent;
-  if (parent) showFolderMenu(w, { id: parent, keep: true, select: 0 });
-  else cycleBarFolder(w, -1, true);
-}
-
-// ⌃⌘B: open the first folder on the bookmarks bar; press again for the next one, and after the last it closes.
-// Only folders that are on screen count (not when the bar is hidden or the folder has overflowed to »).
-// dir: 1 next, -1 previous. wrap (the menu's ← / →): go round instead of closing past the end.
-async function cycleBarFolder(w, dir = 1, wrap = false) {
-  if (!Win.live(w)) return;
-  const shown = await w.win.webContents.executeJavaScript(`(() => {
-    const bar = document.getElementById('bar-items').getBoundingClientRect();
-    return [...document.querySelectorAll('#bar-items .bar-folder')]
-      .map((b) => ({ id: b.dataset.folder, r: b.getBoundingClientRect() }))
-      .filter(({ r }) => r.width && r.right <= bar.right + 1)
-      .map(({ id, r }) => ({ id, rect: { x: r.x, y: r.bottom + 2, width: 300 } }));
-  })()`).catch(() => []);
-  if (!Win.live(w)) return;
-  let top = w.openFolder; // a subfolder counts as the bar folder it is in
-  for (let f; (f = S.folders.find((x) => x.id === top)) && f.parent;) top = f.parent;
-  const i = shown.findIndex((f) => f.id === top);
-  let j = i < 0 ? (dir > 0 ? 0 : shown.length - 1) : i + dir;
-  if (wrap && shown.length) j = (j + shown.length) % shown.length;
-  const next = shown[j];
-  if (next) showFolderMenu(w, { ...next, keep: true, select: 0 });
-  else showSuggestions(w, null); // past the last folder (or no folders on the bar): close
-}
-
 // ---------- UI <-> main ----------
 // No window: every window (for app-wide changes like bookmarks or the bar).
 function sendState(w) {
@@ -440,8 +86,8 @@ const ask = (w, message, detail, ok) =>
 
 // Every command gets the window it came from as `w`.
 const commands = {
-  go: (input, w) => { hideOverlays(w); Tabs.active(w)?.loadURL(Tabs.toUrl(input)); },
-  suggest: (arg, w) => { if (!arg && w.suggestView.webContents.isFocused()) return; showSuggestions(w, arg); },
+  go: (input, w) => { Overlays.hideOverlays(w); Tabs.active(w)?.loadURL(Tabs.toUrl(input)); },
+  suggest: (arg, w) => { if (!arg && w.suggestView.webContents.isFocused()) return; Overlays.showSuggestions(w, arg); },
   suggestSelect: (i, w) => w.suggestView.webContents.send('suggestions', { items: w.suggestions, selected: i }),
   back: (_, w) => Tabs.active(w)?.navigationHistory.goBack(),
   forward: (_, w) => Tabs.active(w)?.navigationHistory.goForward(),
@@ -450,7 +96,7 @@ const commands = {
   reader: (_, w) => Reading.toggleReader(w),
   home: (_, w) => Tabs.active(w)?.loadFile(Win.NEWTAB, { query: Data.newTabQuery(w) }),
   newTab: (url, w) => Tabs.createTab(w, url),
-  newWindow: (_, w) => createWindow(besides(w)),
+  newWindow: (_, w) => createWindow(Tabs.besides(w)),
   // i: which closed window (index into closedWindows); default the newest.
   reopenWindow: (i) => {
     const [snap] = S.closedWindows.splice(Number.isInteger(i) && i >= 0 ? i : S.closedWindows.length - 1, 1);
@@ -513,21 +159,21 @@ const commands = {
     Data.saveClosedWindows();
   },
   activate: (id) => Tabs.activate(id),
-  tabSearch: (_, w) => showTabSearch(w),
-  tabSearchHide: (_, w) => hideView(w, w.tabSearchView),
+  tabSearch: (_, w) => Overlays.showTabSearch(w),
+  tabSearchHide: (_, w) => Overlays.hideView(w, w.tabSearchView),
   // the popup only lists tabs of its own window's kind, so a private one never reaches a normal tab
   tabSearchPick: (id, w) => {
     const t = Win.tabOf(id);
-    hideView(w, w.tabSearchView);
+    Overlays.hideView(w, w.tabSearchView);
     if (t?.w.kind !== w.kind) return;
     Tabs.activate(id);
     t.w.win.focus();
   },
   tabSearchClose: (id, w) => {
     if (Win.tabOf(id)?.w.kind === w.kind) Tabs.closeTab(id);
-    if (Win.live(w)) w.tabSearchView.webContents.send('tab-search', tabSearchItems(w, false));
+    if (Win.live(w)) w.tabSearchView.webContents.send('tab-search', Overlays.tabSearchItems(w, false));
   },
-  tabSearchReopen: (i, w) => { hideView(w, w.tabSearchView); commands.reopenTab(i, w); },
+  tabSearchReopen: (i, w) => { Overlays.hideView(w, w.tabSearchView); commands.reopenTab(i, w); },
   cycle: (dir, w) => {
     const ids = [...w.tabs.keys()];
     Tabs.activate(ids[(ids.indexOf(w.activeId) + dir + ids.length) % ids.length]);
@@ -538,7 +184,7 @@ const commands = {
   moveTab: ({ id, index, group, detach } = {}, w) => {
     const t = w.tabs.get(id);
     if (!t || !Number.isInteger(index)) return;
-    if (detach) return w.tabs.size > 1 && moveTabToNewWindow(id);
+    if (detach) return w.tabs.size > 1 && Tabs.moveTabToNewWindow(id);
     t.group = !t.pinned && w.groups.has(group) ? group : undefined;
     Groups.placeTab(w, id, t, index);
     Tabs.sortPinned(w);
@@ -548,7 +194,7 @@ const commands = {
   renameGroup: ({ id, name } = {}, w) => { const g = w.groups.get(id); if (g) { g.name = String(name ?? '').trim().slice(0, 40); sendState(w); } },
   toggleBar: () => { S.store.showBar = !S.store.showBar; Files.saveStore(); Win.windows.forEach(Tabs.layout); sendState(); },
   // Vertical tabs, and the sidebar collapsed to icons: for every window, remembered.
-  toggleVerticalTabs: () => { S.store.verticalTabs = !S.store.verticalTabs; Files.saveStore(); Win.windows.forEach((w) => { Win.placeWindowButtons(w); Tabs.layout(w); hideOverlays(w); }); sendState(); buildMenu(); },
+  toggleVerticalTabs: () => { S.store.verticalTabs = !S.store.verticalTabs; Files.saveStore(); Win.windows.forEach((w) => { Win.placeWindowButtons(w); Tabs.layout(w); Overlays.hideOverlays(w); }); sendState(); buildMenu(); },
   toggleTabsCollapsed: () => { S.store.tabsCollapsed = !S.store.tabsCollapsed; Files.saveStore(); Win.windows.forEach(Tabs.layout); sendState(); },
   togglePanel: (name = 'shields', w) => {
     w.panel = w.panel === name ? null : name;
@@ -557,20 +203,20 @@ const commands = {
     sendState(w);
     Data.sendLists();
   },
-  open: (url, w) => { hideOverlays(w); Tabs.active(w)?.loadURL(url); },
+  open: (url, w) => { Overlays.hideOverlays(w); Tabs.active(w)?.loadURL(url); },
   // Star / ⌘D: bookmark the page if needed, then open the editor (name, folder, remove).
   bookmarkPage: (_, w) => {
     const wc = Tabs.active(w);
     const url = wc?.getURL() || '';
     if (!/^https?:/.test(url)) return;
-    if (w.editView.getVisible()) return hideView(w, w.editView);
+    if (w.editView.getVisible()) return Overlays.hideView(w, w.editView);
     Data.applyBookmarks(B.addBookmark(Data.bmState(), url, wc.getTitle()));
-    showEditor(w, url);
+    Overlays.showEditor(w, url);
   },
-  editBookmark: ({ url, title, folder }, w) => { hideView(w, w.editView); Data.applyBookmarks(B.editBookmark(Data.bmState(), url, title, folder)); },
-  closeEditor: (_, w) => hideView(w, w.editView),
-  downloadAddresses: (text, w) => { hideView(w, w.dlView); Downloads.downloadAddresses(w, String(text || '')); },
-  closeDownloadPanel: (_, w) => hideView(w, w.dlView),
+  editBookmark: ({ url, title, folder }, w) => { Overlays.hideView(w, w.editView); Data.applyBookmarks(B.editBookmark(Data.bmState(), url, title, folder)); },
+  closeEditor: (_, w) => Overlays.hideView(w, w.editView),
+  downloadAddresses: (text, w) => { Overlays.hideView(w, w.dlView); Downloads.downloadAddresses(w, String(text || '')); },
+  closeDownloadPanel: (_, w) => Overlays.hideView(w, w.dlView),
   findInPage: ({ text, forward, next }, w) => {
     const wc = Tabs.active(w);
     if (!wc) return;
@@ -583,7 +229,7 @@ const commands = {
   importPasswords: (_, w) => Import.importPasswords(w),
   profileMenu: (at, w) => Menu.buildFromTemplate(Profiles.profileItems(() => w)).popup({ window: w.win, x: Math.round(at?.x ?? 100), y: Math.round(at?.y ?? 80) }),
   editProfile: ({ title, folder } = {}, w) => {
-    hideView(w, w.editView);
+    Overlays.hideView(w, w.editView);
     const name = String(title || '').trim().slice(0, 40);
     if (!name) return;
     const color = Object.values(Profiles.PROFILE_COLORS).includes(folder) ? folder : Profiles.thisProfile().color;
@@ -606,7 +252,7 @@ const commands = {
     const subIds = new Set(S.folders.filter((x) => x.parent === id).map((x) => x.id));
     const bmUrls = new Set(S.bookmarks.filter((b) => b.folder === id).map((b) => b.url));
     Data.applyBookmarks(B.removeFolder(Data.bmState(), id));
-    offerUndo(w, `Deleted folder “${f.name}”`, () => {
+    Toast.offerUndo(w, `Deleted folder “${f.name}”`, () => {
       if (S.folders.some((x) => x.id === id)) return;
       const back = { ...f, parent: S.folders.some((x) => x.id === f.parent) ? f.parent : '' }; // its parent may be gone since
       // Move contents back in, unless they were moved elsewhere in the meantime.
@@ -618,7 +264,7 @@ const commands = {
     }, () => commands.deleteFolder(id, Win.live(w) ? w : Win.focusedW()));
   },
   moveBookmark: ({ url, folder, before }) => Data.applyBookmarks(B.moveBookmark(Data.bmState(), url, folder, before)),
-  folderMenu: (arg, w) => showFolderMenu(w, arg),
+  folderMenu: (arg, w) => Overlays.showFolderMenu(w, arg),
   modeMenu: (at, w) => Private.showModeMenu(w, at),
   downloadsMenu: (at, w) => Downloads.showDownloadsMenu(w, at),
   loginsMenu: (at, w) => Autofill.showLoginsMenu(w, at),
@@ -633,7 +279,7 @@ const commands = {
     Autofill.saveAutofill();
     Data.sendLists();
     sendState();
-    offerUndo(w, `Deleted ${kind === 'card' ? Autofill.cardLabel(old) : 'address'}`, () => {
+    Toast.offerUndo(w, `Deleted ${kind === 'card' ? Autofill.cardLabel(old) : 'address'}`, () => {
       if (list.some((e) => e.id === id)) return;
       list.splice(Math.min(index, list.length), 0, old);
       Autofill.saveAutofill();
@@ -649,7 +295,7 @@ const commands = {
     Autofill.savePasswords();
     Data.sendLists();
     sendState();
-    offerUndo(w, `Deleted password for ${old.username || Autofill.hostLabel(old.origin)}`, () => {
+    Toast.offerUndo(w, `Deleted password for ${old.username || Autofill.hostLabel(old.origin)}`, () => {
       if (S.passwords.some((p) => p.id === id)) return;
       S.passwords.splice(Math.min(index, S.passwords.length), 0, old);
       Autofill.savePasswords();
@@ -657,13 +303,13 @@ const commands = {
       sendState();
     }, () => commands.removeLogin(id, Win.live(w) ? w : Win.focusedW()));
   },
-  folderMenuNext: (_, w) => cycleBarFolder(w, 1, true),
-  folderMenuBack: (_, w) => folderMenuBack(w),
-  closeFolderMenu: (_, w) => showSuggestions(w, null),
-  bookmarkMenu: (url, w) => bookmarkMenu(w, url),
-  historyMenu: (time, w) => historyMenu(w, time),
-  tabMenu: (id) => tabMenu(id),
-  suggestMenu: (url, w) => (w.openFolder !== null ? bookmarkMenu(w, url) : suggestMenu(w, url)), // same overlay shows folder menus
+  folderMenuNext: (_, w) => Overlays.cycleBarFolder(w, 1, true),
+  folderMenuBack: (_, w) => Overlays.folderMenuBack(w),
+  closeFolderMenu: (_, w) => Overlays.showSuggestions(w, null),
+  bookmarkMenu: (url, w) => Overlays.bookmarkMenu(w, url),
+  historyMenu: (time, w) => Overlays.historyMenu(w, time),
+  tabMenu: (id) => Tabs.tabMenu(id),
+  suggestMenu: (url, w) => (w.openFolder !== null ? Overlays.bookmarkMenu(w, url) : Overlays.suggestMenu(w, url)), // same overlay shows folder menus
   // ⌥⇧⌘⌫: delete every bookmark and folder, after asking; Undo puts them back (alongside any added since).
   clearBookmarks: (_, w) => {
     if (!S.bookmarks.length && !S.folders.length) return;
@@ -671,10 +317,10 @@ const commands = {
   },
   deleteAllBookmarks: (_, w) => { // no prompt: for Redo
     if (!S.bookmarks.length && !S.folders.length) return;
-    hideView(w, w.editView);
+    Overlays.hideView(w, w.editView);
     const old = { folders: S.folders, bookmarks: S.bookmarks };
     Data.applyBookmarks({ folders: [], bookmarks: [] });
-    offerUndo(w, 'Deleted all bookmarks', () => {
+    Toast.offerUndo(w, 'Deleted all bookmarks', () => {
       const ids = new Set(old.folders.map((f) => f.id));
       const urls = new Set(old.bookmarks.map((b) => b.url));
       Data.applyBookmarks({
@@ -686,19 +332,19 @@ const commands = {
   removeBookmark: (url, w) => {
     const index = S.bookmarks.findIndex((b) => b.url === url);
     if (index < 0) return;
-    hideView(w, w.editView);
+    Overlays.hideView(w, w.editView);
     const old = S.bookmarks[index];
     Data.applyBookmarks({ folders: S.folders, bookmarks: S.bookmarks.filter((b) => b.url !== url) });
-    offerUndo(w, `Deleted “${old.title || Guard.hostOf(url)}”`, () => {
+    Toast.offerUndo(w, `Deleted “${old.title || Guard.hostOf(url)}”`, () => {
       if (S.bookmarks.some((b) => b.url === url)) return;
       const bm = { ...old, folder: S.folders.some((f) => f.id === old.folder) ? old.folder : '' }; // its folder may be gone since
       Data.applyBookmarks({ folders: S.folders, bookmarks: [...S.bookmarks.slice(0, index), bm, ...S.bookmarks.slice(index)] });
     }, () => commands.removeBookmark(url, Win.live(w) ? w : Win.focusedW()));
   },
-  toastAction: () => runPending(),
+  toastAction: () => Toast.runPending(),
   removeHistory: (time, w) => {
     const h = S.history.find((x) => x.time === time);
-    if (h) deleteHistory(w, (x) => x.time === time, `Deleted “${h.title || Guard.hostOf(h.url)}” from history`);
+    if (h) Data.deleteHistory(w, (x) => x.time === time, `Deleted “${h.title || Guard.hostOf(h.url)}” from history`);
   },
   clearHistory: (_, w) => {
     if (!(S.history.length || S.closedTabs.length || S.closedWindows.length) || !ask(w, 'Clear all browsing history?', 'You can undo this for a few seconds.', 'Clear History')) return;
@@ -706,7 +352,7 @@ const commands = {
     S.closedWindows = [];
     Data.saveClosedTabs();
     Data.saveClosedWindows();
-    deleteHistory(w, () => true, 'Cleared browsing history');
+    Data.deleteHistory(w, () => true, 'Cleared browsing history');
   },
   // ⌃⌥⇧⌘⌫: Clear Browsing History and Delete All Bookmarks in one go, with one prompt and one Undo.
   clearHistoryAndBookmarks: (_, w) => {
@@ -719,13 +365,13 @@ const commands = {
     S.closedWindows = [];
     Data.saveClosedTabs();
     Data.saveClosedWindows();
-    hideView(w, w.editView);
+    Overlays.hideView(w, w.editView);
     const old = { history: S.history, folders: S.folders, bookmarks: S.bookmarks };
     S.history = [];
     Data.saveHistory();
     Data.applyBookmarks({ folders: [], bookmarks: [] });
     Data.sendLists();
-    offerUndo(w, 'Cleared history and bookmarks', () => {
+    Toast.offerUndo(w, 'Cleared history and bookmarks', () => {
       const times = new Set(old.history.map((h) => h.time));
       S.history = [...S.history.filter((h) => !times.has(h.time)), ...old.history].sort((a, b) => b.time - a.time);
       Data.saveHistory();
@@ -745,7 +391,7 @@ const commands = {
     const sessions = new Set([S.ses, ...[...Win.windows].map((x) => x.ses)]);
     await Promise.all([...sessions].flatMap((s) => [s.clearStorageData(), s.clearCache(), s.clearAuthCache()]).map((p) => p.catch(() => {})));
     S.toastOffer = null; // nothing to undo: ⌘Z must not undo an older delete instead
-    showToast(Win.live(w) ? w : Win.focusedW(), 'Cleared site data');
+    Toast.showToast(Win.live(w) ? w : Win.focusedW(), 'Cleared site data');
   },
   // ⌃⌘⌫: cookies only, in every session in use, after asking. Can't be undone.
   clearCookies: async (_, w) => {
@@ -753,14 +399,14 @@ const commands = {
     const sessions = new Set([S.ses, ...[...Win.windows].map((x) => x.ses)]);
     await Promise.all([...sessions].map((s) => s.clearStorageData({ storages: ['cookies'] }).catch(() => {})));
     S.toastOffer = null; // nothing to undo: ⌘Z must not undo an older delete instead
-    showToast(Win.live(w) ? w : Win.focusedW(), 'Cleared cookies');
+    Toast.showToast(Win.live(w) ? w : Win.focusedW(), 'Cleared cookies');
   },
   // ⌃⇧⌘⌫: the HTTP cache of every session in use. Harmless (pages just load fresh), so no prompt.
   clearCache: async (_, w) => {
     const sessions = new Set([S.ses, ...[...Win.windows].map((x) => x.ses)]);
     await Promise.all([...sessions].map((s) => s.clearCache().catch(() => {})));
     S.toastOffer = null; // nothing to undo: ⌘Z must not undo an older delete instead
-    showToast(Win.live(w) ? w : Win.focusedW(), 'Cleared cache');
+    Toast.showToast(Win.live(w) ? w : Win.focusedW(), 'Cleared cache');
   },
   // ⌥⇧⌘S: the current site's storage (local storage, IndexedDB, service workers and their caches...) and the
   // cookies it sees, in this window's session, after asking; then reload it. Can't be undone. The HTTP cache
@@ -784,7 +430,7 @@ const commands = {
     ]);
     if (Win.live(w) && !wc.isDestroyed()) wc.reload();
     S.toastOffer = null; // nothing to undo: ⌘Z must not undo an older delete instead
-    showToast(Win.live(w) ? w : Win.focusedW(), `Cleared ${what} for ${host}`);
+    Toast.showToast(Win.live(w) ? w : Win.focusedW(), `Cleared ${what} for ${host}`);
   },
   clearCookiesHere: (_, w) => commands.clearSiteDataHere(true, w),
   // { scope: 'site' | 'all', key, value }: one Guard control, for this site or as the default for all sites; reloads the page.
@@ -923,8 +569,8 @@ function fileItems(getW) {
   const run = (name, arg) => () => { const w = getW(); if (w) commands[name](arg, w); };
   return [
     { label: 'New Tab', accelerator: 'CmdOrCtrl+T', click: run('newTab') },
-    { label: 'New Window', accelerator: 'CmdOrCtrl+N', click: () => createWindow(besides(getW())) },
-    { label: 'New Private Window', accelerator: 'Shift+CmdOrCtrl+N', click: () => createWindow(besides(getW()), false, 'private') },
+    { label: 'New Window', accelerator: 'CmdOrCtrl+N', click: () => createWindow(Tabs.besides(getW())) },
+    { label: 'New Private Window', accelerator: 'Shift+CmdOrCtrl+N', click: () => createWindow(Tabs.besides(getW()), false, 'private') },
     { label: 'New Private Window with Tor', accelerator: 'Alt+Shift+CmdOrCtrl+N', click: () => Private.openTorWindow(getW()) },
     { label: 'New Tor Identity', accelerator: 'Shift+CmdOrCtrl+U', click: () => Private.newTorIdentity(getW()) }, // does nothing without Tor windows
     { label: 'Close All Private Windows', accelerator: 'Alt+Shift+CmdOrCtrl+W', click: () => Private.closeWindowsOf('private') }, // Tor windows stay open
@@ -956,8 +602,8 @@ function showFileMenu(w) {
 function editItems() {
   return [
     // ⌘Z / ⇧⌘Z act on the Undo / Redo bar while it shows; otherwise they undo / redo typing as usual.
-    { label: 'Undo', accelerator: 'CmdOrCtrl+Z', click: () => runPending('undo') || webContents.getFocusedWebContents()?.undo() },
-    { label: 'Redo', accelerator: 'Shift+CmdOrCtrl+Z', click: () => runPending('redo') || webContents.getFocusedWebContents()?.redo() },
+    { label: 'Undo', accelerator: 'CmdOrCtrl+Z', click: () => Toast.runPending('undo') || webContents.getFocusedWebContents()?.undo() },
+    { label: 'Redo', accelerator: 'Shift+CmdOrCtrl+Z', click: () => Toast.runPending('redo') || webContents.getFocusedWebContents()?.redo() },
     { type: 'separator' },
     { role: 'cut' },
     { role: 'copy' },
@@ -1142,7 +788,7 @@ function buildMenu() {
         ...fileItems(Win.focusedW),
         { type: 'separator' },
         { label: 'Show File Menu', accelerator: 'Alt+CmdOrCtrl+F', click: () => showFileMenu(Win.focusedW()) },
-        { label: 'Show Tab Menu', accelerator: 'Alt+CmdOrCtrl+T', click: () => showActiveTabMenu(Win.focusedW()) },
+        { label: 'Show Tab Menu', accelerator: 'Alt+CmdOrCtrl+T', click: () => Tabs.showActiveTabMenu(Win.focusedW()) },
         { label: 'Show Private / Tor Menu', accelerator: 'Alt+Shift+CmdOrCtrl+U', click: () => Private.showActiveModeMenu(Win.focusedW()) },
       ],
     },
@@ -1160,7 +806,7 @@ function buildMenu() {
         { label: 'Bookmark This Page', accelerator: 'CmdOrCtrl+D', click: cmd('bookmarkPage') },
         { label: 'Show Bookmarks', accelerator: 'CmdOrCtrl+Alt+B', click: cmd('togglePanel', 'bookmarks') },
         { label: 'Toggle Bookmarks Bar', accelerator: 'CmdOrCtrl+Shift+B', click: cmd('toggleBar') },
-        { label: 'Open Bookmarks Bar Folder', accelerator: 'Ctrl+CmdOrCtrl+B', click: () => cycleBarFolder(Win.focusedW()) },
+        { label: 'Open Bookmarks Bar Folder', accelerator: 'Ctrl+CmdOrCtrl+B', click: () => Overlays.cycleBarFolder(Win.focusedW()) },
         { label: 'Show Bookmarks Menu', accelerator: 'Alt+Shift+CmdOrCtrl+B', click: () => showBookmarksMenu(Win.focusedW()) },
         { label: 'Delete All Bookmarks…', accelerator: 'Alt+Shift+CmdOrCtrl+Backspace', click: () => { const w = Win.focusedW(); if (w) commands.clearBookmarks(null, w); } },
         ...bookmarkItems(Win.focusedW),
@@ -1216,8 +862,8 @@ function buildMenu() {
     { label: 'Profiles', enabled: false },
     ...Profiles.profiles().map((p) => ({ label: p.name, click: () => Profiles.openProfile(p.id, Win.focusedW()) })),
     { type: 'separator' },
-    { label: 'New Window', click: () => createWindow(besides(Win.focusedW())) },
-    { label: 'New Private Window', click: () => createWindow(besides(Win.focusedW()), false, 'private') },
+    { label: 'New Window', click: () => createWindow(Tabs.besides(Win.focusedW())) },
+    { label: 'New Private Window', click: () => createWindow(Tabs.besides(Win.focusedW()), false, 'private') },
   ]));
 }
 
@@ -1261,7 +907,7 @@ function createWindow(saved = {}, empty = false, kind = 'normal') {
     if (w.htmlExit) Tabs.endHtmlFull(w); // the page already left: show the tabs now the animation is done
     else if (w.htmlFull) Tabs.active(w)?.executeJavaScript('document.exitFullscreen()', true).catch(() => {});
   });
-  w.win.on('resize', () => { Tabs.layout(w); hideOverlays(w); hideView(w, w.toastView); hideView(w, w.tabSearchView); if (w.findView.getVisible()) Tabs.placeFind(w); });
+  w.win.on('resize', () => { Tabs.layout(w); Overlays.hideOverlays(w); Overlays.hideView(w, w.toastView); Overlays.hideView(w, w.tabSearchView); if (w.findView.getVisible()) Tabs.placeFind(w); });
   w.win.on('close', () => { // tabs are still there; closing the last tab saves an empty session
     if (S.quitting || Private.isPrivate(w)) return; // private and Tor windows can't be reopened
     if ([...Win.windows].filter((x) => !Private.isPrivate(x)).length === 1) return Tabs.saveSession();
@@ -1281,7 +927,7 @@ function createWindow(saved = {}, empty = false, kind = 'normal') {
     if (!S.quitting && Win.windows.size) Tabs.saveSession();
     if (Private.isPrivate(w) && ![...Win.windows].some((x) => x.kind === w.kind)) Private.endPrivate(w.kind);
   });
-  createSuggestView(w);
+  Overlays.createSuggestView(w);
   if (!empty) {
     const ids = (Array.isArray(saved.tabs) ? saved.tabs : []).map((t) => (t?.entries?.length ? Tabs.createTab(w, null, t, true) : Tabs.createTab(w)));
     Tabs.sortPinned(w);
@@ -1338,7 +984,4 @@ app.whenReady().then(async () => {
 app.on('before-quit', () => { Tabs.saveSession(); S.quitting = true; Files.saveStore(); Data.saveHistory(); for (const d of S.downloads) d.item?.cancel(); }); // a cancelled download's partial file is deleted
 app.on('window-all-closed', () => app.quit());
 app.on('will-quit', Private.stopTor);
-Object.assign(module.exports, {
-  showToast, offer, hideView, hideOverlays, EDIT_W, EDIT_H, bookmarkMenu, closeTabs, besides, sendState, ask, commands,
-  buildMenu, windowColor, createWindow, whenWindows
-});
+Object.assign(module.exports, { sendState, ask, commands, buildMenu, windowColor, createWindow, whenWindows });

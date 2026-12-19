@@ -9,6 +9,7 @@ const Files = require('./files');
 const Win = require('./windows');
 const Data = require('./data');
 const Tabs = require('./tabs');
+const Toast = require('./toast');
 const Private = require('./private');
 const Main = require('./main');
 
@@ -183,7 +184,7 @@ function offerLogin(tab, origin, username, password, id) {
   if (same && reveal(same) === password) { same.used = Date.now(); savePasswords(); return; } // already saved
   if (!safeStorage.isEncryptionAvailable()) return; // never store a password unencrypted
   const who = username || 'this login';
-  Main.offer(tab.w, 'save', same ? `Update the password for ${who} on ${hostLabel(origin)}?` : `Save password for ${who} on ${hostLabel(origin)}?`, () => {
+  Toast.offer(tab.w, 'save', same ? `Update the password for ${who} on ${hostLabel(origin)}?` : `Save password for ${who} on ${hostLabel(origin)}?`, () => {
     const enc = seal(password);
     const now = Date.now();
     const cur = S.passwords.find((p) => p.origin === origin && p.username === username);
@@ -228,7 +229,7 @@ ipcMain.on('af-submit', (e, got) => {
   if (card && S.cards.some((c) => c.data?.number === card.number)) card = null;
   if (!address && !card) return;
   const cardText = card && `this card (${cardLabel({ data: card })})`;
-  Main.offer(tab.w, 'save', `Save ${card && address ? `${cardText} and address` : card ? cardText : 'this address'} for autofill?`, () => {
+  Toast.offer(tab.w, 'save', `Save ${card && address ? `${cardText} and address` : card ? cardText : 'this address'} for autofill?`, () => {
     const now = Date.now();
     if (address) S.addresses.push({ id: newId(), data: address, created: now, used: now });
     if (card) S.cards.push({ id: newId(), data: card, created: now, used: now });
@@ -338,7 +339,7 @@ function showLoginMenu(w, id) {
 function copySecret(w, secret, what) {
   clipboard.writeText(secret);
   setTimeout(async () => { if (await clipboard.readText() === secret) clipboard.clear(); }, 60_000); // don't leave it on the clipboard
-  Main.showToast(w, `${what} copied; cleared from the clipboard in a minute`);
+  Toast.showToast(w, `${what} copied; cleared from the clipboard in a minute`);
 }
 // An address or card row in the panel.
 function showEntryMenu(w, kind, id) {

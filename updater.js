@@ -9,7 +9,8 @@ const S = require('./state');
 const Files = require('./files');
 const Win = require('./windows');
 const Tabs = require('./tabs');
-const Main = require('./main');
+const Overlays = require('./overlays');
+const Toast = require('./toast');
 
 // New versions are published as GitHub releases of the repository named in package.json ("repository"). Bastion asks
 // GitHub's API for the latest release: when you choose Check for Updates, and (unless turned off) at launch and daily,
@@ -69,7 +70,7 @@ async function installUpdate(release, version) {
   if (others.length) return dialog.showMessageBox({ type: 'info', message: "Quit Bastion's other profiles first.", detail: 'Bastion is open in another profile. Close its windows, then choose Check for Updates… again.' });
   let work = null;
   try {
-    if (w) Main.showToast(w, `Downloading Bastion ${version}…`, null, 10 * 60_000);
+    if (w) Toast.showToast(w, `Downloading Bastion ${version}…`, null, 10 * 60_000);
     const get = async (url) => { const r = await electronNet.fetch(url, { credentials: 'omit' }); if (!r.ok) throw new Error(`The download failed (${r.status}).`); return r; };
     const sig = await (await get(assets.sig)).text();
     const zip = Buffer.from(await (await get(assets.zip)).arrayBuffer());
@@ -87,7 +88,7 @@ async function installUpdate(release, version) {
     app.quit(); // the script swaps the app once this process has gone, then opens it
   } catch (e) {
     if (work) fs.rmSync(work, { recursive: true, force: true });
-    if (Win.live(w)) Main.hideView(w, w.toastView);
+    if (Win.live(w)) Overlays.hideView(w, w.toastView);
     dialog.showMessageBox({ type: 'warning', message: "Bastion couldn't install the update.", detail: e.message });
   }
 }
