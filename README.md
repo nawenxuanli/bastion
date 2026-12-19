@@ -17,7 +17,7 @@ Open a URL directly: `npx electron . https://example.com`
 npm run package
 ```
 
-Builds `dist/Bastion-darwin-arm64/Bastion.app` (Apple Silicon). Drag it into Applications.
+Builds `dist/Bastion-darwin-universal/Bastion.app`, one app for Apple Silicon and Intel Macs (macOS 13 or later). Drag it into Applications.
 It is ad-hoc signed only, so it runs on this Mac but other Macs will warn about it unless it is signed with an Apple Developer ID.
 `npm run icon` regenerates `build/icon.icns` from `build/icon.html`.
 The app and `npm start` share the same bookmarks, history and settings.
@@ -26,22 +26,29 @@ The app and `npm start` share the same bookmarks, history and settings.
 
 Bastion is free and released on GitHub: https://github.com/nawenxuanli/bastion/releases.
 
+Once, before the first release that installs itself: `node build/release.js --new-key`. It puts the private release
+key in `~/.config/bastion/release-key.pem` and the public one in `update-key.pem`; commit `update-key.pem`. Keep a copy
+of the private key somewhere safe, like a password manager: without it, later releases can't install themselves, and
+everyone has to download the next one by hand.
+
 1. Set `version` in `package.json`. Tag the release with that version (`v0.2.0` for `0.2.0`): update checks compare
    the two.
-2. Build with `npm run package`, then zip the app:
+2. `npm run package`, then `npm run release`. That writes `dist/Bastion-mac.zip` and `dist/Bastion-mac.zip.sig`, its
+   signature.
+3. Attach both files to the GitHub release, with the install note below in the release text.
 
-   ```bash
-   ditto -c -k --keepParent dist/Bastion-darwin-arm64/Bastion.app Bastion-arm64.zip
-   ```
-
-3. Attach the zip to the GitHub release, with the install note below in the release text.
+Check for Updates (and the automatic check) then offers Install and Restart: Bastion downloads the zip, installs it only
+if its signature matches `update-key.pem`, puts the old app in the Trash, and reopens. It falls back to the release page
+in a development run, without `update-key.pem`, without the `.sig` file, or if Bastion can't write to its folder. Close
+other profiles' windows first; Bastion asks.
 
 Bastion is ad-hoc signed, not signed with a paid Apple Developer ID or notarized. So macOS blocks it the first time,
-and each person has to allow it once. It runs on Apple Silicon Macs only.
+and each person has to allow it once. Updates that install themselves aren't blocked again: macOS only checks apps a
+browser downloaded.
 
 ### Install note (for the release text)
 
-1. Download `Bastion-arm64.zip`, open it, and drag Bastion into Applications.
+1. Download `Bastion-mac.zip`, open it, and drag Bastion into Applications.
 2. Open Bastion. macOS says it can't check Bastion for malicious software; click Done.
 3. Open System Settings › Privacy & Security, scroll to Security, and click Open Anyway next to the Bastion message.
    Confirm with your password or Touch ID. Bastion then opens normally from now on.
@@ -144,4 +151,5 @@ Privacy Notice, Licenses). See `PRIVACY.md` for every request Bastion makes, and
 - `suggest.js`: address bar suggestion ranking (test: `node suggest.test.js`)
 - `bookmarks.js`: bookmark and folder operations (test: `node bookmarks.test.js`)
 - `logins.js`: which sites a saved login may fill (test: `node logins.test.js`)
+- `update.js`: release signature check and app swap for Install and Restart (test: `node update.test.js`); `build/release.js` makes the signed release zip
 - `ui/`: browser chrome (`index.html`, `style.css`, `app.js`, `preload.js`), new-tab page and reading mode (`reader.html`, `reader.js`, `reader.css`)

@@ -38,7 +38,9 @@ Private and Tor windows keep nothing after they close.
   Ask Each Time or Open on YouTube in View › YouTube Videos. The playback speed you pick is kept on your computer.
 - **Update checks**: at launch and once a day, Bastion asks GitHub (`api.github.com`) for the latest release of
   Bastion, without cookies. GitHub sees your IP address and Bastion's version; nothing else is sent. If there's a new
-  version, Bastion tells you and can open its release page; it never downloads or installs anything by itself.
+  version, Bastion tells you and can open its release page. Only if you choose Install and Restart does it download
+  the release from GitHub (`github.com` and its download servers), without cookies; it never downloads or installs
+  anything without that.
   Turn this off with Bastion › Check for Updates Automatically. GitHub's own privacy statement applies to its servers.
 - **Tor windows**: Bastion starts the `tor` program installed on your Mac; their pages go through the Tor network.
 
