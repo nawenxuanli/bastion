@@ -1,5 +1,6 @@
 // Tabs: creating and restoring tabs, saving the session, popups, find in page, and pinned tab order.
-const { BrowserWindow, WebContentsView, screen } = require('electron');
+const { BrowserWindow, WebContentsView, Menu, clipboard, screen } = require('electron');
+const B = require('./bookmarks');
 const { errorText, renderError } = require('./errorpage');
 const S = require('./state');
 const Files = require('./files');
@@ -7,7 +8,10 @@ const Win = require('./windows');
 const Guard = require('./guard');
 const Data = require('./data');
 const Wallpaper = require('./wallpaper');
+const Groups = require('./groups');
 const Reading = require('./reading');
+const Overlays = require('./overlays');
+const Toast = require('./toast');
 const Autofill = require('./autofill');
 const Private = require('./private');
 const Player = require('./player');
@@ -66,7 +70,7 @@ function watchPopup(win, tab) {
 const closePopupsOf = (s) => { for (const b of BrowserWindow.getAllWindows()) if (b.webContents.session === s && ![...Win.windows].some((w) => w.win === b)) b.close(); };
 // A toast about one tab (crashed, not responding) with a button that acts on it.
 function offerTab(tab, kind, text, run) {
-  Main.offer(tab.w, kind, text, run, 'Reload', 60_000);
+  Toast.offer(tab.w, kind, text, run, 'Reload', 60_000);
   S.toastOffer.tab = tab;
 }
 
@@ -81,7 +85,7 @@ function placeFind(w) {
 function showFind(w, step) {
   if (!Win.live(w) || !active(w)) return;
   if (step && w.findView.getVisible() && w.lastFind) return active(w).findInPage(w.lastFind, { forward: step > 0, findNext: false });
-  Main.hideOverlays(w);
+  Overlays.hideOverlays(w);
   placeFind(w);
   w.findView.webContents.send('edit', { text: w.lastFind || '' });
   w.findView.setVisible(true);
@@ -90,7 +94,7 @@ function showFind(w, step) {
 function closeFind(w) {
   if (!Win.live(w) || !w.findView?.getVisible()) return;
   active(w)?.stopFindInPage('keepSelection');
-  Main.hideView(w, w.findView);
+  Overlays.hideView(w, w.findView);
   active(w)?.focus();
 }
 function createTab(w, url, restore, lazy) {
@@ -123,13 +127,13 @@ function createTab(w, url, restore, lazy) {
   wc.on('unresponsive', () => {
     if (tab.w.activeId === wc.id) offerTab(tab, 'hung', "This page isn't responding.", () => { tab.restarting = true; wc.forcefullyCrashRenderer(); wc.reload(); });
   });
-  wc.on('responsive', () => { if (S.toastOffer?.kind === 'hung' && S.toastOffer.tab === tab) { clearTimeout(S.toastTimer); Main.hideView(S.toastOffer.w, S.toastOffer.w.toastView); S.toastOffer = null; } });
+  wc.on('responsive', () => { if (S.toastOffer?.kind === 'hung' && S.toastOffer.tab === tab) { clearTimeout(S.toastTimer); Overlays.hideView(S.toastOffer.w, S.toastOffer.w.toastView); S.toastOffer = null; } });
   // A page that can't load shows Chromium's empty error page; fill it in. Its address stays the one that failed, so Reload retries.
   wc.on('did-fail-load', (_, code, desc, url, isMainFrame) => {
     if (!isMainFrame || code === -3 || url === tab.fellBack || url === tab.upgraded?.to) return; // -3: stopped or replaced; the others: Guard retries over http
     wc.executeJavaScript(`(${renderError})(${JSON.stringify(errorText(code, desc, url, tab.w.kind === 'tor'))})`).catch(() => {});
   });
-  wc.on('focus', () => Main.hideOverlays(tab.w)); // clicking into the page closes overlays
+  wc.on('focus', () => Overlays.hideOverlays(tab.w)); // clicking into the page closes overlays
   // HTML fullscreen (a video's fullscreen button): Electron makes the window fullscreen; the page covers the tabs and toolbar
   // (from the permission request: see watchFullscreen) until it leaves.
   wc.on('enter-html-full-screen', () => {
@@ -149,7 +153,7 @@ function createTab(w, url, restore, lazy) {
   });
   wc.on('context-menu', (_, p) => {
     if (!Win.isNewTab(wc.getURL())) return;
-    if (p.linkURL) Main.bookmarkMenu(tab.w, p.linkURL);
+    if (p.linkURL) Overlays.bookmarkMenu(tab.w, p.linkURL);
     else if (tab.w.kind === 'normal' && !p.isEditable) Wallpaper.showWallpaperMenu(tab.w);
   });
   // An address Guard upgraded to https that fails to load (no https there, or a bad certificate) loads over http instead.
@@ -306,7 +310,7 @@ function activate(id) {
   if (t.group && w.groups.get(t.group)?.collapsed) w.groups.get(t.group).collapsed = false; // a tab shows: its group opens
   if (t.later) { restoreInto(t.view.webContents, t.later); t.later = null; }
   t.lastActive = Date.now();
-  if (w.editView) Main.hideOverlays(w);
+  if (w.editView) Overlays.hideOverlays(w);
   for (const [tid, x] of w.tabs) x.view.setVisible(tid === id);
   layout(w);
   Reading.showReader(w);
@@ -360,7 +364,7 @@ function startHtmlFull(w, id) {
   if (w.htmlFull === id) return;
   w.htmlFull = id;
   w.win.setBackgroundColor('#000');
-  Main.hideOverlays(w);
+  Overlays.hideOverlays(w);
   layout(w);
 }
 function endHtmlFull(w) {
@@ -395,8 +399,126 @@ function toUrl(input) {
   return Win.SEARCH + encodeURIComponent(s);
 }
 
+// Copy opens right after the original with the same back/forward history.
+function duplicateTab(id) {
+  const t = Win.tabOf(id);
+  if (!t) return;
+  const { w } = t;
+  const s = navState(t);
+  const fresh = !t.later && Win.isNewTab(t.view.webContents.getURL());
+  const newId = createTab(w, null, fresh || !s.entries.length ? null : { ...s, pinned: t.pinned });
+  w.tabs.get(newId).group = t.group;
+  moveNewestTabTo(w, [...w.tabs.keys()].indexOf(id) + 1);
+  sortPinned(w);
+  activate(newId);
+}
+
+// Switch to `keep` first if the active tab is going, so closing never loads unloaded tabs in between.
+// Right to left, so each closed tab's saved position stays right and ⇧⌘T puts them back in order.
+function closeTabs(keep, ids) {
+  const t = Win.tabOf(keep);
+  if (!t) return;
+  if (ids.includes(t.w.activeId)) activate(keep);
+  for (const id of [...ids].reverse()) closeTab(id);
+}
+// Pinned tabs are left out of bulk closing.
+const unpinned = (w, ids) => ids.filter((x) => !w.tabs.get(x).pinned);
+const tabsRightOf = (w, id) => unpinned(w, [...w.tabs.keys()].slice([...w.tabs.keys()].indexOf(id) + 1));
+const otherTabs = (w, id) => unpinned(w, [...w.tabs.keys()].filter((x) => x !== id));
+
+function newTabRightOf(id) {
+  const t = Win.tabOf(id);
+  if (!t) return;
+  const { w } = t;
+  w.tabs.get(createTab(w)).group = t.group; // joins the tab's group, if any
+  moveNewestTabTo(w, [...w.tabs.keys()].indexOf(id) + 1);
+  sortPinned(w); // right of a pinned tab means after the pinned group
+  Main.sendState(w);
+}
+
+// An unloaded tab loads its saved page in the background instead.
+function reloadTab(id) {
+  const t = Win.tabOf(id);
+  if (!t) return;
+  if (!t.later) return t.view.webContents.reload();
+  restoreInto(t.view.webContents, t.later);
+  t.later = null;
+  Main.sendState(t.w);
+}
+
+function toggleMute(id) {
+  const t = Win.tabOf(id);
+  if (!t) return;
+  t.view.webContents.setAudioMuted(!t.view.webContents.isAudioMuted());
+  Main.sendState(t.w);
+}
+
+// A new window opens a little down and right of `w`, so it doesn't hide it exactly.
+const besides = (w) => (Win.live(w) ? { bounds: { ...w.win.getBounds(), x: w.win.getBounds().x + 30, y: w.win.getBounds().y + 30 } } : {});
+
+// The tab keeps its page, history and state: only its view changes window.
+function moveTabToNewWindow(id) {
+  const t = Win.tabOf(id);
+  if (!t || t.w.tabs.size < 2) return;
+  const from = t.w;
+  const to = Main.createWindow(besides(from), true, from.kind); // same kind: the page's session can't change
+  const ids = [...from.tabs.keys()];
+  const idx = ids.indexOf(id);
+  from.win.contentView.removeChildView(t.view);
+  from.tabs.delete(id);
+  to.win.contentView.addChildView(t.view);
+  to.tabs.set(id, t);
+  t.w = to;
+  t.pinned = false; // a pinned tab alone in a window would be just an icon
+  t.group = undefined;
+  sortPinned(from);
+  if (id === from.activeId) activate(ids[idx + 1] ?? ids[idx - 1]);
+  else Main.sendState(from);
+  activate(id);
+}
+
+// at: { x, y } in the window, or omitted for the mouse position.
+function tabMenu(id, at) {
+  const t = Win.tabOf(id);
+  if (!t) return;
+  const { w } = t;
+  const s = navState(t);
+  const page = s.entries[s.index] || {};
+  const url = page.url || '';
+  const marked = S.bookmarks.some((b) => b.url === url);
+  Menu.buildFromTemplate([
+    { label: 'New Tab to the Right', click: () => newTabRightOf(id) },
+    ...Groups.tabGroupItems(t, id),
+    { label: 'Reload Tab', click: () => reloadTab(id) },
+    { type: 'separator' },
+    { label: t.pinned ? 'Unpin Tab' : 'Pin Tab', click: () => togglePin(id) },
+    { label: t.view.webContents.isAudioMuted() ? 'Unmute Tab' : 'Mute Tab', click: () => toggleMute(id) },
+    { label: 'Duplicate Tab', click: () => duplicateTab(id) },
+    { label: 'Move Tab to New Window', enabled: w.tabs.size > 1, click: () => moveTabToNewWindow(id) },
+    { label: 'Copy Link', enabled: /^https?:/.test(url), click: () => clipboard.writeText(url) },
+    marked
+      ? { label: 'Remove Bookmark', click: () => Main.commands.removeBookmark(url, w) }
+      : { label: 'Bookmark Tab', enabled: /^https?:/.test(url), click: () => Data.applyBookmarks(B.addBookmark(Data.bmState(), url, t.later ? page.title : t.view.webContents.getTitle())) },
+    { label: 'Unload Tab', enabled: canUnload(id), click: () => unloadTab(id, true) },
+    { type: 'separator' },
+    { label: 'Close Tab', click: () => closeTab(id) },
+    { label: 'Close Other Tabs', enabled: otherTabs(w, id).length > 0, click: () => closeTabs(id, otherTabs(w, id)) },
+    { label: 'Close Tabs to the Right', enabled: tabsRightOf(w, id).length > 0, click: () => closeTabs(id, tabsRightOf(w, id)) },
+    { type: 'separator' },
+    { label: S.store.verticalTabs ? 'Use Horizontal Tabs' : 'Use Vertical Tabs', click: () => Main.commands.toggleVerticalTabs() },
+  ]).popup({ window: w.win, ...at });
+}
+
+// ⌥⌘T: the active tab's right-click menu, just below that tab.
+async function showActiveTabMenu(w) {
+  if (!Win.live(w) || w.activeId == null) return;
+  const id = w.activeId;
+  const r = await w.win.webContents.executeJavaScript("(() => { const r = document.querySelector('.tab.active')?.getBoundingClientRect(); return r && [r.left, r.bottom]; })()").catch(() => null);
+  if (Win.live(w)) tabMenu(id, r ? { x: Math.round(r[0]), y: Math.round(r[1]) } : { x: 8, y: Win.uiTop() - 4 });
+}
+
 Object.assign(module.exports, {
-  saveSessionSoon, saveSession, snapshot, closePopupsOf, placeFind, showFind, closeFind, createTab, navState,
-  restoreInto, moveNewestTabTo, sortPinned, togglePin, canUnload, unloadTab, activate, closeTab, startHtmlFull,
-  endHtmlFull, layout, active, toUrl
+  saveSessionSoon, saveSession, snapshot, closePopupsOf, placeFind, showFind, closeFind, createTab, moveNewestTabTo,
+  sortPinned, activate, closeTab, startHtmlFull, endHtmlFull, layout, active, toUrl, closeTabs, besides,
+  moveTabToNewWindow, tabMenu, showActiveTabMenu
 });

@@ -225,7 +225,7 @@ async function openTorWindow(from) {
     return;
   }
   try { await startTor(); } catch (e) { console.error('Tor failed to start:', e); return; }
-  Main.createWindow(Main.besides(from), false, 'tor');
+  Main.createWindow(Tabs.besides(from), false, 'tor');
 }
 
 // ⇧⌘U (as in Tor Browser): close every Tor window, wipe the Tor session, restart tor (all new circuits) and open a
@@ -263,7 +263,7 @@ function showModeMenu(w, at) {
   ] : [
     { label: 'Private window: nothing is kept', enabled: false },
     { type: 'separator' },
-    { label: 'New Private Window', accelerator: 'Shift+CmdOrCtrl+N', click: () => Main.createWindow(Main.besides(w), false, 'private') },
+    { label: 'New Private Window', accelerator: 'Shift+CmdOrCtrl+N', click: () => Main.createWindow(Tabs.besides(w), false, 'private') },
     { label: 'New Private Window with Tor', accelerator: 'Alt+Shift+CmdOrCtrl+N', click: () => openTorWindow(w) },
     { type: 'separator' },
     { label: 'Close All Private Windows', accelerator: 'Alt+Shift+CmdOrCtrl+W', click: () => closeWindowsOf('private') },

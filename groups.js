@@ -71,7 +71,7 @@ function closeGroup(w, g) {
   const ids = groupTabIds(w, g);
   let keep = [...w.tabs.keys()].find((k) => !ids.includes(k));
   if (keep === undefined) { keep = Tabs.createTab(w); }
-  Main.closeTabs(keep, ids);
+  Tabs.closeTabs(keep, ids);
 }
 // Small coloured dots for the group menus (12pt, drawn at 2x).
 const swatches = new Map();

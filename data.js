@@ -5,6 +5,7 @@ const Files = require('./files');
 const Win = require('./windows');
 const Guard = require('./guard');
 const Wallpaper = require('./wallpaper');
+const Toast = require('./toast');
 const Autofill = require('./autofill');
 const Private = require('./private');
 const Main = require('./main');
@@ -89,7 +90,22 @@ const newTabQuery = (w) => ({
   bm: JSON.stringify(S.bookmarks.slice(0, 8).map(({ url, title }) => ({ url, title, icon: S.favicons[Guard.hostOf(url)] || '' }))),
 });
 
+// Delete the history entries `drop` matches, with Undo putting them back in time order.
+function deleteHistory(w, drop, text) {
+  const removed = S.history.filter(drop);
+  if (!removed.length) return;
+  S.history = S.history.filter((h) => !drop(h));
+  saveHistory();
+  sendLists();
+  Toast.offerUndo(w, text, () => {
+    const have = new Set(S.history.map((h) => h.time));
+    S.history = [...S.history, ...removed.filter((h) => !have.has(h.time))].sort((a, b) => b.time - a.time);
+    saveHistory();
+    sendLists();
+  }, () => deleteHistory(Win.live(w) ? w : Win.focusedW(), drop, text));
+}
+
 Object.assign(module.exports, {
   HISTORY_LIMIT, applyBookmarks, bmState, saveHistory, saveClosedTabs, saveClosedWindows, saveHistorySoon, recordVisit,
-  cacheFavicon, sendLists, newTabQuery
+  cacheFavicon, sendLists, newTabQuery, deleteHistory
 });

@@ -5,6 +5,8 @@ const fs = require('fs');
 const S = require('./state');
 const Win = require('./windows');
 const Tabs = require('./tabs');
+const Overlays = require('./overlays');
+const Toast = require('./toast');
 const Main = require('./main');
 
 // Files go straight to ~/Downloads. The toolbar's download button appears with the first download (or while the tab
@@ -133,7 +135,7 @@ const addressesIn = (text) => [...new Set(text.match(/https?:\/\/[^\s"'<>]+/gi) 
 async function showDownloadPanel(w) {
   const text = addressesIn(await clipboard.readText()).join('\n'); // Electron's clipboard reads are async
   if (!Win.live(w)) return;
-  Main.hideOverlays(w);
+  Overlays.hideOverlays(w);
   const [width] = w.win.getContentSize();
   w.win.contentView.addChildView(w.dlView);
   w.dlView.setBounds({ x: Math.max(8, Math.round((width - DL_W) / 2)), y: Win.uiTop() - 4, width: DL_W, height: DL_H });
@@ -144,10 +146,10 @@ async function showDownloadPanel(w) {
 function downloadAddresses(w, text) {
   if (!Win.live(w)) return;
   const addresses = addressesIn(text);
-  if (!addresses.length) return Main.showToast(w, 'No download addresses found');
+  if (!addresses.length) return Toast.showToast(w, 'No download addresses found');
   if (addresses.length > 5 && !Main.ask(w, `Download ${addresses.length} addresses?`, addresses.slice(0, 5).join('\n') + '\n…', 'Download')) return;
   for (const u of addresses) w.ses.downloadURL(u);
-  Main.showToast(w, addresses.length === 1 ? 'Downloading 1 address' : `Downloading ${addresses.length} addresses`);
+  Toast.showToast(w, addresses.length === 1 ? 'Downloading 1 address' : `Downloading ${addresses.length} addresses`);
 }
 function resumeDownload(d) {
   if (d.state !== 'interrupted' || !d.dl?.canResume()) return;
