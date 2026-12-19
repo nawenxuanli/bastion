@@ -9,10 +9,10 @@ const Files = require('./files');
 const Win = require('./windows');
 const Guard = require('./guard');
 const Tabs = require('./tabs');
+const Commands = require('./commands');
 const Autofill = require('./autofill');
 const Downloads = require('./downloads');
 const Player = require('./player');
-const Main = require('./main');
 
 // Private windows share one in-memory session ('bastion-private', no "persist:"), Tor windows another ('bastion-tor') that
 // goes through a tor process Bastion runs. Neither records history, closed tabs/windows, favicons or session restore,
@@ -147,7 +147,7 @@ async function privateFavicon(tab, iconUrl) {
   }
   if (tab.view.webContents.isDestroyed() || tab.view.webContents.getURL() !== pageUrl || data.length > 64e3) return;
   tab.favicon = data;
-  Main.sendState(tab.w);
+  Commands.sendState(tab.w);
 }
 
 // tor: { proc, port, progress (0-100), failed } while it runs. Bastion starts it for the first Tor window and stops it
@@ -168,7 +168,7 @@ const freePort = () => new Promise((resolve, reject) => {
 function torChanged() {
   for (const w of Win.windows) {
     if (w.kind !== 'tor' || !Win.live(w)) continue;
-    Main.sendState(w);
+    Commands.sendState(w);
     for (const t of w.tabs.values()) if (Win.isNewTab(t.view.webContents.getURL())) t.view.webContents.executeJavaScript(`setTor(${JSON.stringify(torStatus())})`).catch(() => {});
   }
 }
@@ -225,7 +225,7 @@ async function openTorWindow(from) {
     return;
   }
   try { await startTor(); } catch (e) { console.error('Tor failed to start:', e); return; }
-  Main.createWindow(Tabs.besides(from), false, 'tor');
+  Win.createWindow(Tabs.besides(from), false, 'tor');
 }
 
 // ⇧⌘U (as in Tor Browser): close every Tor window, wipe the Tor session, restart tor (all new circuits) and open a
@@ -234,7 +234,7 @@ async function newTorIdentity(from) {
   const old = [...Win.windows].filter((w) => w.kind === 'tor' && Win.live(w));
   if (!old.length) return;
   const here = Win.live(from) && from.kind === 'tor' ? from : old[0];
-  if (!Main.ask(here, 'New Tor identity?', 'All Tor windows and tabs will close, their cookies and site data will be wiped, and Tor will reconnect with new circuits.', 'New Identity')) return;
+  if (!Commands.ask(here, 'New Tor identity?', 'All Tor windows and tabs will close, their cookies and site data will be wiped, and Tor will reconnect with new circuits.', 'New Identity')) return;
   const bounds = here.win.getBounds();
   for (const w of old) { // stop their pages first, so nothing can set cookies again after the wipe
     w.win.hide();
@@ -246,7 +246,7 @@ async function newTorIdentity(from) {
   Tabs.closePopupsOf(s);
   await Promise.all([s.clearStorageData(), s.clearCache(), s.clearAuthCache(), s.closeAllConnections()].map((p) => p.catch(() => {})));
   try { await startTor(); } catch (e) { console.error('Tor failed to start:', e); }
-  Main.createWindow({ bounds }, false, 'tor');
+  Win.createWindow({ bounds }, false, 'tor');
   for (const w of old) w.win.close();
 }
 
@@ -263,7 +263,7 @@ function showModeMenu(w, at) {
   ] : [
     { label: 'Private window: nothing is kept', enabled: false },
     { type: 'separator' },
-    { label: 'New Private Window', accelerator: 'Shift+CmdOrCtrl+N', click: () => Main.createWindow(Tabs.besides(w), false, 'private') },
+    { label: 'New Private Window', accelerator: 'Shift+CmdOrCtrl+N', click: () => Win.createWindow(Tabs.besides(w), false, 'private') },
     { label: 'New Private Window with Tor', accelerator: 'Alt+Shift+CmdOrCtrl+N', click: () => openTorWindow(w) },
     { type: 'separator' },
     { label: 'Close All Private Windows', accelerator: 'Alt+Shift+CmdOrCtrl+W', click: () => closeWindowsOf('private') },

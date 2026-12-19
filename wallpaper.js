@@ -1,12 +1,12 @@
 // New tab wallpaper: the built-in scenes and your own image (drawn by ui/wallpapers.js; the ids must match it).
 const { app, Menu, dialog } = require('electron');
-const path = require('path');
 const { pathToFileURL } = require('url');
+const path = require('path');
 const fs = require('fs');
 const S = require('./state');
 const Files = require('./files');
 const Win = require('./windows');
-const Main = require('./main');
+const Menus = require('./menus');
 
 const WALLPAPERS = {
   scene: { rampart: 'Rampart', moonrise: 'Moonrise', dusk: 'Dusk', fog: 'Fog' },
@@ -26,7 +26,7 @@ function wallpaperParam() {
 function setWallpaper(wp) {
   S.store.wallpaper = wp;
   Files.saveStore();
-  Main.buildMenu(); // the View menu's radio items
+  Menus.buildMenu(); // the View menu's radio items
   const param = JSON.stringify(wallpaperParam());
   for (const w of Win.windows) if (w.kind === 'normal') for (const t of w.tabs.values()) {
     if (Win.isNewTab(t.view.webContents.getURL())) t.view.webContents.executeJavaScript(`setWallpaper(${param})`).catch(() => {});

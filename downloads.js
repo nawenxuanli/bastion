@@ -7,7 +7,7 @@ const Win = require('./windows');
 const Tabs = require('./tabs');
 const Overlays = require('./overlays');
 const Toast = require('./toast');
-const Main = require('./main');
+const Commands = require('./commands');
 
 // Files go straight to ~/Downloads. The toolbar's download button appears with the first download (or while the tab
 // shows a PDF, to save it), shows progress while any runs, and lists them (click or ⌥⌘L). Each window
@@ -147,7 +147,7 @@ function downloadAddresses(w, text) {
   if (!Win.live(w)) return;
   const addresses = addressesIn(text);
   if (!addresses.length) return Toast.showToast(w, 'No download addresses found');
-  if (addresses.length > 5 && !Main.ask(w, `Download ${addresses.length} addresses?`, addresses.slice(0, 5).join('\n') + '\n…', 'Download')) return;
+  if (addresses.length > 5 && !Commands.ask(w, `Download ${addresses.length} addresses?`, addresses.slice(0, 5).join('\n') + '\n…', 'Download')) return;
   for (const u of addresses) w.ses.downloadURL(u);
   Toast.showToast(w, addresses.length === 1 ? 'Downloading 1 address' : `Downloading ${addresses.length} addresses`);
 }

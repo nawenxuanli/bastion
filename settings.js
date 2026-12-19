@@ -5,9 +5,10 @@ const S = require('./state');
 const Files = require('./files');
 const Win = require('./windows');
 const Guard = require('./guard');
+const Commands = require('./commands');
+const Menus = require('./menus');
 const Updater = require('./updater');
 const Import = require('./import');
-const Main = require('./main');
 
 // One place for the app-wide settings that also sit in menus and the Guard panel's "All sites". A change applies at once.
 const settingsState = () => ({
@@ -32,11 +33,11 @@ const YT_VALUES = [true, 'ask', false];
 const settingsCommands = {
   set: ({ key, value } = {}) => {
     if (key === 'updateChecks' && typeof value === 'boolean') { S.store.updateChecks = value; Files.saveStore(); }
-    else if (key === 'showBar' && typeof value === 'boolean') { if (value !== S.store.showBar) Main.commands.toggleBar(); }
-    else if (key === 'verticalTabs' && typeof value === 'boolean') { if (value !== S.store.verticalTabs) Main.commands.toggleVerticalTabs(); }
+    else if (key === 'showBar' && typeof value === 'boolean') { if (value !== S.store.showBar) Commands.commands.toggleBar(); }
+    else if (key === 'verticalTabs' && typeof value === 'boolean') { if (value !== S.store.verticalTabs) Commands.commands.toggleVerticalTabs(); }
     else if (key === 'ytPlayer' && YT_VALUES.includes(value)) { S.store.ytPlayer = value; Files.saveStore(); }
     else return;
-    Main.buildMenu(); // its checkboxes show these too
+    Menus.buildMenu(); // its checkboxes show these too
     sendSettings();
   },
   setShield: ({ key, value } = {}) => {
@@ -44,10 +45,10 @@ const settingsCommands = {
     if ({ ads: ['aggressive', 'standard', 'allow'], cookies: ['cross', 'all', 'allow'] }[key]?.includes(value) === false) return;
     S.store.shieldDefaults = { ...S.store.shieldDefaults, [key]: value };
     Files.saveStore();
-    Main.sendState(); // the Guard panel shows the defaults
+    Commands.sendState(); // the Guard panel shows the defaults
     sendSettings();
   },
-  makeDefault: () => { app.setAsDefaultProtocolClient('http'); app.setAsDefaultProtocolClient('https'); setTimeout(() => { Main.buildMenu(); sendSettings(); }, 1500); }, // macOS asks first
+  makeDefault: () => { app.setAsDefaultProtocolClient('http'); app.setAsDefaultProtocolClient('https'); setTimeout(() => { Menus.buildMenu(); sendSettings(); }, 1500); }, // macOS asks first
   checkForUpdates: () => Updater.checkForUpdates(true),
   importBrowserData: () => Import.importBrowserData(Win.frontWindow()),
   importPasswords: () => Import.importPasswords(Win.frontWindow()),

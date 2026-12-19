@@ -1,15 +1,15 @@
 // Overlays above the page: address bar suggestions, tab search, the bookmark editor, bookmarks bar folder menus and their right-click menus.
-const { WebContentsView, Menu } = require('electron');
-const path = require('path');
-const { rankSuggestions } = require('./suggest');
 const B = require('./bookmarks');
+const path = require('path');
+const { Menu, WebContentsView } = require('electron');
+const { rankSuggestions } = require('./suggest');
 const S = require('./state');
 const Win = require('./windows');
 const Guard = require('./guard');
 const Data = require('./data');
 const Tabs = require('./tabs');
+const Commands = require('./commands');
 const Private = require('./private');
-const Main = require('./main');
 
 // ---------- address bar suggestions ----------
 function createOverlay(w, file) {
@@ -87,7 +87,7 @@ function bookmarkMenu(w, url) {
     { label: 'Open in New Tab', click: () => { showSuggestions(w, null); Tabs.createTab(w, url); } },
     { label: 'Edit…', click: () => showEditor(w, url) },
     { type: 'separator' },
-    { label: 'Delete', click: () => { showSuggestions(w, null); Main.commands.removeBookmark(url, w); } },
+    { label: 'Delete', click: () => { showSuggestions(w, null); Commands.commands.removeBookmark(url, w); } },
   ]).popup({ window: w.win });
 }
 
@@ -101,7 +101,7 @@ function suggestMenu(w, url) {
     { label: 'Open in New Tab', click: () => { showSuggestions(w, null); Tabs.createTab(w, url); } },
     { type: 'separator' },
     ...(bm ? [{ label: 'Edit Bookmark…', click: () => showEditor(w, url) },
-      { label: 'Delete Bookmark', click: () => { Main.commands.removeBookmark(url, w); refresh(); } }] : []),
+      { label: 'Delete Bookmark', click: () => { Commands.commands.removeBookmark(url, w); refresh(); } }] : []),
     ...(seen ? [{ label: 'Delete from History', click: () => {
       // every visit, since the suggestion stands for all of them
       Data.deleteHistory(w, (h) => h.url === url, `Deleted ${Guard.hostOf(url) || url} from history`);
@@ -117,7 +117,7 @@ function historyMenu(w, time) {
   Menu.buildFromTemplate([
     { label: 'Open in New Tab', click: () => Tabs.createTab(w, h.url) },
     { type: 'separator' },
-    { label: 'Delete from History', click: () => Main.commands.removeHistory(time, w) },
+    { label: 'Delete from History', click: () => Commands.commands.removeHistory(time, w) },
   ]).popup({ window: w.win });
 }
 

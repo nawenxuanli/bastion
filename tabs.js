@@ -1,6 +1,6 @@
 // Tabs: creating and restoring tabs, saving the session, popups, find in page, and pinned tab order.
-const { BrowserWindow, WebContentsView, Menu, clipboard, screen } = require('electron');
 const B = require('./bookmarks');
+const { BrowserWindow, Menu, WebContentsView, clipboard, screen } = require('electron');
 const { errorText, renderError } = require('./errorpage');
 const S = require('./state');
 const Files = require('./files');
@@ -12,11 +12,11 @@ const Groups = require('./groups');
 const Reading = require('./reading');
 const Overlays = require('./overlays');
 const Toast = require('./toast');
+const Commands = require('./commands');
 const Autofill = require('./autofill');
 const Private = require('./private');
 const Player = require('./player');
 const Archives = require('./archives');
-const Main = require('./main');
 
 // Open windows and their tabs, saved when the app quits and reopened at launch. null = a new-tab page (comes back fresh).
 // Saved on every tab change (debounced via sendState) and on quit, so a crash loses at most ~1s.
@@ -188,7 +188,7 @@ function createTab(w, url, restore, lazy) {
   Player.watchPlayer(tab);
   wc.on('did-navigate-in-page', (_, url) => { if (Win.isNewTab(url) && url.endsWith('#wallpaper') && tab.w.kind === 'normal') Wallpaper.showWallpaperMenu(tab.w); }); // its Wallpaper button
   // Private and Tor windows leave no history and no favicon cache behind.
-  wc.on('did-navigate', (_, url) => { if (tab.reading) Reading.leaveReader(tab); tab.readable = false; tab.blocked = 0; tab.log = []; tab.pdf = false; tab.frames = null; tab.cardParts = null; tab.favicon = S.favicons[Guard.hostOf(url)] || ''; if (!Private.isPrivate(tab.w)) Data.recordVisit(url, ''); Main.sendState(tab.w); });
+  wc.on('did-navigate', (_, url) => { if (tab.reading) Reading.leaveReader(tab); tab.readable = false; tab.blocked = 0; tab.log = []; tab.pdf = false; tab.frames = null; tab.cardParts = null; tab.favicon = S.favicons[Guard.hostOf(url)] || ''; if (!Private.isPrivate(tab.w)) Data.recordVisit(url, ''); Commands.sendState(tab.w); });
   // Passwords: a page leaving after a password was typed may have signed in from script (see pwLeaving).
   const wcId = wc.id;
   wc.on('did-start-navigation', (d) => { if (d.isMainFrame && !d.isSameDocument) Autofill.pwLeaving(tab, wcId); });
@@ -199,13 +199,13 @@ function createTab(w, url, restore, lazy) {
   });
   wc.on('page-favicon-updated', (_, icons) => {
     if (Private.isPrivate(tab.w)) return Private.privateFavicon(tab, icons[0]);
-    tab.favicon = icons[0] || ''; Main.sendState(tab.w); Data.cacheFavicon(wc.getURL(), tab.favicon);
+    tab.favicon = icons[0] || ''; Commands.sendState(tab.w); Data.cacheFavicon(wc.getURL(), tab.favicon);
   });
-  for (const ev of ['page-title-updated', 'did-start-loading', 'did-stop-loading', 'did-navigate-in-page']) wc.on(ev, () => Main.sendState(tab.w));
+  for (const ev of ['page-title-updated', 'did-start-loading', 'did-stop-loading', 'did-navigate-in-page']) wc.on(ev, () => Commands.sendState(tab.w));
   for (const ev of ['dom-ready', 'did-stop-loading']) wc.on(ev, () => Reading.checkReadable(tab)); // as soon as the text is in, and again once scripts filled it
   // A PDF shows in the built-in viewer; the download button then offers to save it.
   wc.on('did-finish-load', () => wc.executeJavaScript('document.contentType').then((type) => {
-    if (tab.pdf !== (type === 'application/pdf')) { tab.pdf = type === 'application/pdf'; Main.sendState(tab.w); }
+    if (tab.pdf !== (type === 'application/pdf')) { tab.pdf = type === 'application/pdf'; Commands.sendState(tab.w); }
   }).catch(() => {}));
 
   w.win.contentView.addChildView(view);
@@ -213,7 +213,7 @@ function createTab(w, url, restore, lazy) {
     tab.later = restore;
     tab.favicon = S.favicons[Guard.hostOf(restore.entries[restore.index]?.url || '')] || '';
     view.setVisible(false);
-    Main.sendState(w);
+    Commands.sendState(w);
     return wc.id;
   }
   if (restore) restoreInto(wc, restore);
@@ -267,7 +267,7 @@ function togglePin(id) {
   tabs.clear();
   for (const [k, v] of all) tabs.set(k, v);
   sortPinned(t.w); // a pinned tab leaves its group
-  Main.sendState(t.w);
+  Commands.sendState(t.w);
 }
 
 // Tabs not looked at for this long are unloaded to free memory, and reload when clicked (like restored tabs).
@@ -291,7 +291,7 @@ function unloadTab(id, manual) {
   fresh.view.webContents.setAudioMuted(wc.isAudioMuted()); // stays muted after it reloads
   if (title && s.entries[s.index]) s.entries[s.index].title = title; // show the latest title
   moveNewestTabTo(w, pos);
-  Main.sendState(w);
+  Commands.sendState(w);
 }
 setInterval(() => {
   const now = Date.now();
@@ -314,7 +314,7 @@ function activate(id) {
   for (const [tid, x] of w.tabs) x.view.setVisible(tid === id);
   layout(w);
   Reading.showReader(w);
-  Main.sendState(w);
+  Commands.sendState(w);
 }
 
 function closeTab(id) {
@@ -336,7 +336,7 @@ function closeTab(id) {
   sortPinned(w); // drops its group if it was the last tab in it
   if (!w.tabs.size) return w.win.close();
   if (id === w.activeId) activate(ids[idx + 1] ?? ids[idx - 1]);
-  else Main.sendState(w);
+  else Commands.sendState(w);
 }
 
 // A video's fullscreen on macOS: the window, kept out of macOS fullscreen (see watchFullscreen), is stretched over the
@@ -374,7 +374,7 @@ function endHtmlFull(w) {
   w.htmlEntered = false;
   if (!Win.live(w)) return;
   if (w.videoCover) uncoverScreen(w);
-  w.win.setBackgroundColor(Main.windowColor(w.kind));
+  w.win.setBackgroundColor(Win.windowColor(w.kind));
   layout(w);
 }
 
@@ -433,7 +433,7 @@ function newTabRightOf(id) {
   w.tabs.get(createTab(w)).group = t.group; // joins the tab's group, if any
   moveNewestTabTo(w, [...w.tabs.keys()].indexOf(id) + 1);
   sortPinned(w); // right of a pinned tab means after the pinned group
-  Main.sendState(w);
+  Commands.sendState(w);
 }
 
 // An unloaded tab loads its saved page in the background instead.
@@ -443,14 +443,14 @@ function reloadTab(id) {
   if (!t.later) return t.view.webContents.reload();
   restoreInto(t.view.webContents, t.later);
   t.later = null;
-  Main.sendState(t.w);
+  Commands.sendState(t.w);
 }
 
 function toggleMute(id) {
   const t = Win.tabOf(id);
   if (!t) return;
   t.view.webContents.setAudioMuted(!t.view.webContents.isAudioMuted());
-  Main.sendState(t.w);
+  Commands.sendState(t.w);
 }
 
 // A new window opens a little down and right of `w`, so it doesn't hide it exactly.
@@ -461,7 +461,7 @@ function moveTabToNewWindow(id) {
   const t = Win.tabOf(id);
   if (!t || t.w.tabs.size < 2) return;
   const from = t.w;
-  const to = Main.createWindow(besides(from), true, from.kind); // same kind: the page's session can't change
+  const to = Win.createWindow(besides(from), true, from.kind); // same kind: the page's session can't change
   const ids = [...from.tabs.keys()];
   const idx = ids.indexOf(id);
   from.win.contentView.removeChildView(t.view);
@@ -473,7 +473,7 @@ function moveTabToNewWindow(id) {
   t.group = undefined;
   sortPinned(from);
   if (id === from.activeId) activate(ids[idx + 1] ?? ids[idx - 1]);
-  else Main.sendState(from);
+  else Commands.sendState(from);
   activate(id);
 }
 
@@ -497,7 +497,7 @@ function tabMenu(id, at) {
     { label: 'Move Tab to New Window', enabled: w.tabs.size > 1, click: () => moveTabToNewWindow(id) },
     { label: 'Copy Link', enabled: /^https?:/.test(url), click: () => clipboard.writeText(url) },
     marked
-      ? { label: 'Remove Bookmark', click: () => Main.commands.removeBookmark(url, w) }
+      ? { label: 'Remove Bookmark', click: () => Commands.commands.removeBookmark(url, w) }
       : { label: 'Bookmark Tab', enabled: /^https?:/.test(url), click: () => Data.applyBookmarks(B.addBookmark(Data.bmState(), url, t.later ? page.title : t.view.webContents.getTitle())) },
     { label: 'Unload Tab', enabled: canUnload(id), click: () => unloadTab(id, true) },
     { type: 'separator' },
@@ -505,7 +505,7 @@ function tabMenu(id, at) {
     { label: 'Close Other Tabs', enabled: otherTabs(w, id).length > 0, click: () => closeTabs(id, otherTabs(w, id)) },
     { label: 'Close Tabs to the Right', enabled: tabsRightOf(w, id).length > 0, click: () => closeTabs(id, tabsRightOf(w, id)) },
     { type: 'separator' },
-    { label: S.store.verticalTabs ? 'Use Horizontal Tabs' : 'Use Vertical Tabs', click: () => Main.commands.toggleVerticalTabs() },
+    { label: S.store.verticalTabs ? 'Use Horizontal Tabs' : 'Use Vertical Tabs', click: () => Commands.commands.toggleVerticalTabs() },
   ]).popup({ window: w.win, ...at });
 }
 

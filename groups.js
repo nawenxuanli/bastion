@@ -2,7 +2,7 @@
 const { Menu, nativeImage } = require('electron');
 const Win = require('./windows');
 const Tabs = require('./tabs');
-const Main = require('./main');
+const Commands = require('./commands');
 
 // Tabs side by side under a named, coloured label; clicking the label collapses or expands the group.
 // tab.group = the group's id; w.groups: id -> { name, color, collapsed }. Saved with the window's session.
@@ -27,7 +27,7 @@ function setTabGroup(id, g) {
   t.group = g || undefined;
   if (anchor !== undefined) placeTab(w, id, t, [...w.tabs.keys()].filter((k) => k !== id).indexOf(anchor) + 1);
   Tabs.sortPinned(w);
-  Main.sendState(w);
+  Commands.sendState(w);
 }
 function newGroup(id) {
   const t = Win.tabOf(id);
@@ -51,7 +51,7 @@ function toggleGroup(w, g) {
       ?? ids.slice(0, ids.indexOf(inside[0])).reverse().find((k) => !w.tabs.get(k).group || !w.groups.get(w.tabs.get(k).group).collapsed);
     if (next !== undefined) Tabs.activate(next); else Tabs.createTab(w);
   }
-  Main.sendState(w);
+  Commands.sendState(w);
 }
 function newTabInGroup(w, g) {
   if (!w.groups.has(g)) return;
@@ -60,12 +60,12 @@ function newTabInGroup(w, g) {
   w.tabs.get(id).group = g;
   placeTab(w, id, w.tabs.get(id), [...w.tabs.keys()].filter((k) => k !== id).indexOf(groupTabIds(w, g).filter((k) => k !== id).at(-1)) + 1);
   Tabs.sortPinned(w);
-  Main.sendState(w);
+  Commands.sendState(w);
 }
 function ungroup(w, g) {
   for (const id of groupTabIds(w, g)) w.tabs.get(id).group = undefined;
   w.groups.delete(g);
-  Main.sendState(w);
+  Commands.sendState(w);
 }
 function closeGroup(w, g) {
   const ids = groupTabIds(w, g);
@@ -93,7 +93,7 @@ function groupMenu(w, g, at) {
   if (!x || !Win.live(w)) return;
   Menu.buildFromTemplate([
     { label: 'Rename Group…', click: () => renameGroupInline(w, g) },
-    { label: 'Color', submenu: Object.keys(GROUP_COLORS).map((c) => ({ label: c[0].toUpperCase() + c.slice(1), icon: swatch(c), type: 'checkbox', checked: x.color === c, click: () => { x.color = c; Main.sendState(w); } })) },
+    { label: 'Color', submenu: Object.keys(GROUP_COLORS).map((c) => ({ label: c[0].toUpperCase() + c.slice(1), icon: swatch(c), type: 'checkbox', checked: x.color === c, click: () => { x.color = c; Commands.sendState(w); } })) },
     { label: 'New Tab in Group', click: () => newTabInGroup(w, g) },
     { label: x.collapsed ? 'Expand Group' : 'Collapse Group', click: () => toggleGroup(w, g) },
     { type: 'separator' },
