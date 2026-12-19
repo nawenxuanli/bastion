@@ -15,6 +15,7 @@ const U = require('./update');
 const I = require('./importers');
 const { errorText, renderError } = require('./errorpage');
 const { YT_HOST, YT_WATCH, ytTarget, playerUrl, ytKey } = require('./youtube');
+const S = require('./state');
 // Saved data: written whole to a .tmp file, then renamed over the old one, so a crash or full disk mid-write never
 // leaves half a file. A file that's there but can't be read is set aside as .bad-<time>, so saving the empty fallback
 // afterwards never overwrites what's left of it.
@@ -54,10 +55,10 @@ const saveProfiles = (list) => { writeJson(profilesFile, list); myProfile = null
 const UI_HEIGHT = 84; // tab strip + toolbar, must match ui/style.css
 const TOOLBAR_HEIGHT = 44; // the toolbar alone: with vertical tabs there's no tab strip above it
 const SIDE_W = 240, SIDE_W_COLLAPSED = 56; // vertical tabs sidebar, must match --side-w in ui/style.css
-const uiTop = () => (store.verticalTabs ? TOOLBAR_HEIGHT : UI_HEIGHT);
-const sideWidth = () => (store.verticalTabs ? (store.tabsCollapsed ? SIDE_W_COLLAPSED : SIDE_W) : 0);
+const uiTop = () => (S.store.verticalTabs ? TOOLBAR_HEIGHT : UI_HEIGHT);
+const sideWidth = () => (S.store.verticalTabs ? (S.store.tabsCollapsed ? SIDE_W_COLLAPSED : SIDE_W) : 0);
 // macOS window buttons sit in the tab strip, or centred in the toolbar when tabs are vertical.
-const placeWindowButtons = (w) => { if (process.platform === 'darwin' && live(w)) w.win.setWindowButtonPosition(store.verticalTabs ? { x: 14, y: 16 } : { x: 14, y: 13 }); };
+const placeWindowButtons = (w) => { if (process.platform === 'darwin' && live(w)) w.win.setWindowButtonPosition(S.store.verticalTabs ? { x: 14, y: 16 } : { x: 14, y: 13 }); };
 const BAR_HEIGHT = 32; // bookmarks bar, must match ui/style.css
 const PANEL_WIDTH = 340; // shields panel, must match ui/style.css
 const NEWTAB = path.join(__dirname, 'ui', 'newtab.html');
@@ -70,40 +71,28 @@ const SUGGEST_PAD = 12;
 // suggestView: overlay under the address bar, above the page. editView: bookmark editor popover. toastView: "Deleted … Undo" bar at the bottom.
 // panel: 'shields' | 'bookmarks' | 'history' | null. tabs: webContents id -> { view, w, blocked, log, favicon, … }, w = the tab's window.
 const windows = new Set();
-let lastW = null; // most recently focused window: menu commands and ⇧⌘T act on it
-let quitting = false;
-let ses;
-let shields = null; // the adblock engine, once loaded
-let toastOffer = null; // { kind: 'undo' | 'redo', run, w } for the toast's button and ⌘Z / ⇧⌘Z, while it shows
-let toastTimer;
 const TOAST_W = 380, TOAST_H = 52, TOAST_MS = 6000;
-let closedTabs = []; // { entries, index, pos } for ⇧⌘T, newest last; kept in closed-tabs.json across restarts
-let closedWindows = []; // window snapshots (see snapshot) for History > Reopen Closed Window, newest last; kept in closed-windows.json
 
 const live = (w) => w && !w.win.isDestroyed();
-const focusedW = () => [...windows].find((w) => w.win === BrowserWindow.getFocusedWindow()) || (live(lastW) ? lastW : [...windows][0]);
+const focusedW = () => [...windows].find((w) => w.win === BrowserWindow.getFocusedWindow()) || (live(S.lastW) ? S.lastW : [...windows][0]);
 const tabOf = (id) => { for (const w of windows) if (w.tabs.has(id)) return w.tabs.get(id); };
 const allTabs = () => [...windows].flatMap((w) => [...w.tabs]);
 
 // ---------- persisted shields state ----------
 const storePath = () => path.join(app.getPath('userData'), 'shields.json');
-let store = { ytPlayer: true, ytRate: 1, updateChecks: true, totalBlocked: 0, allowlist: [], showBar: true, verticalTabs: false, tabsCollapsed: false, wallpaper: 'scene:rampart', shieldDefaults: {}, sites: {} };
-const loadStore = () => { store = { ...store, ...loadJson(storePath(), {}) }; };
-const saveStore = () => writeJson(storePath(), store);
+const loadStore = () => { S.store = { ...S.store, ...loadJson(storePath(), {}) }; };
+const saveStore = () => writeJson(storePath(), S.store);
 
 // ---------- bookmarks & history ----------
 const HISTORY_LIMIT = 5000;
 const dataFile = (name) => path.join(app.getPath('userData'), name);
 const readJson = (name) => loadJson(dataFile(name), []);
-let bookmarks = []; // [{ url, title, added, folder }], folder '' = top level; array order = display order
-let folders = []; // [{ id, name, parent }], parent '' = top level (see bookmarks.js)
-let history = []; // newest first: [{ url, title, time }]
-const saveBookmarks = () => writeJson(dataFile('bookmarks.json'), bookmarks);
-const saveFolders = () => writeJson(dataFile('folders.json'), folders);
+const saveBookmarks = () => writeJson(dataFile('bookmarks.json'), S.bookmarks);
+const saveFolders = () => writeJson(dataFile('folders.json'), S.folders);
 // Apply a bookmarks.js result, persist it and refresh the UI.
 function applyBookmarks(next) {
-  if (next.bookmarks === bookmarks && next.folders === folders) return;
-  ({ bookmarks, folders } = next);
+  if (next.bookmarks === S.bookmarks && next.folders === S.folders) return;
+  ({ bookmarks: S.bookmarks, folders: S.folders } = next);
   saveBookmarks();
   saveFolders();
   sendState();
@@ -112,34 +101,33 @@ function applyBookmarks(next) {
   // Update new-tab tiles in place: a reload would take focus from the address bar.
   for (const [, t] of allTabs()) if (isNewTab(t.view.webContents.getURL())) t.view.webContents.executeJavaScript(`renderTiles(${newTabQuery().bm})`).catch(() => {});
 }
-const bmState = () => ({ bookmarks, folders });
-const saveHistory = () => writeJson(dataFile('history.json'), history);
+const bmState = () => ({ bookmarks: S.bookmarks, folders: S.folders });
+const saveHistory = () => writeJson(dataFile('history.json'), S.history);
 let historyTimer;
-const saveClosedTabs = () => { writeJson(dataFile('closed-tabs.json'), closedTabs); buildMenu(); }; // menu lists them
-const saveClosedWindows = () => { writeJson(dataFile('closed-windows.json'), closedWindows); buildMenu(); }; // menu lists them
+const saveClosedTabs = () => { writeJson(dataFile('closed-tabs.json'), S.closedTabs); buildMenu(); }; // menu lists them
+const saveClosedWindows = () => { writeJson(dataFile('closed-windows.json'), S.closedWindows); buildMenu(); }; // menu lists them
 const saveHistorySoon = () => { clearTimeout(historyTimer); historyTimer = setTimeout(saveHistory, 2000); };
 
 function recordVisit(url, title) {
-  if (!/^https?:/.test(url) || history[0]?.url === url) return;
-  history.unshift({ url, title: title || url, time: Date.now() });
-  history.length = Math.min(history.length, HISTORY_LIMIT);
+  if (!/^https?:/.test(url) || S.history[0]?.url === url) return;
+  S.history.unshift({ url, title: title || url, time: Date.now() });
+  S.history.length = Math.min(S.history.length, HISTORY_LIMIT);
   saveHistorySoon();
   if ([...windows].some((w) => w.panel === 'history')) sendLists();
 }
 
 // Favicons cached locally as data URLs (keyed by hostname), so lists never hit a site or a favicon service.
-let favicons = {};
 let faviconTimer;
-const saveFaviconsSoon = () => { clearTimeout(faviconTimer); faviconTimer = setTimeout(() => writeJson(dataFile('favicons.json'), favicons), 2000); };
+const saveFaviconsSoon = () => { clearTimeout(faviconTimer); faviconTimer = setTimeout(() => writeJson(dataFile('favicons.json'), S.favicons), 2000); };
 
 // shortcut: fetched once per host; a site that changes its icon keeps the old one until favicons.json is deleted.
 async function cacheFavicon(pageUrl, iconUrl) {
   const host = hostOf(pageUrl);
-  if (!host || !iconUrl || favicons[host]) return;
+  if (!host || !iconUrl || S.favicons[host]) return;
   let data = iconUrl.startsWith('data:image/') ? iconUrl : '';
   if (!data && /^https?:/.test(iconUrl)) {
     try {
-      const res = await ses.fetch(iconUrl); // browsing session: same cookies/cache/blocking as the page
+      const res = await S.ses.fetch(iconUrl); // browsing session: same cookies/cache/blocking as the page
       const type = (res.headers.get('content-type') || '').split(';')[0];
       if (!res.ok || !type.startsWith('image/')) return;
       const buf = Buffer.from(await res.arrayBuffer());
@@ -147,7 +135,7 @@ async function cacheFavicon(pageUrl, iconUrl) {
     } catch { return; }
   }
   if (!data || data.length > 64e3) return; // skip huge icons
-  favicons[host] = data;
+  S.favicons[host] = data;
   saveFaviconsSoon();
   sendLists();
   buildMenu(); // History and Bookmarks menus show icons
@@ -156,26 +144,26 @@ async function cacheFavicon(pageUrl, iconUrl) {
 // Only the icons for entries actually shown.
 function iconsFor(entries) {
   const out = {};
-  for (const e of entries) { const h = hostOf(e.url); if (favicons[h]) out[h] = favicons[h]; }
+  for (const e of entries) { const h = hostOf(e.url); if (S.favicons[h]) out[h] = S.favicons[h]; }
   return out;
 }
 
 function sendLists() {
-  const recent = history.slice(0, 1000);
-  const logins = passwords.map(({ id, origin, username }) => ({ id, origin, username })); // never the passwords themselves
+  const recent = S.history.slice(0, 1000);
+  const logins = S.passwords.map(({ id, origin, username }) => ({ id, origin, username })); // never the passwords themselves
   // Labels only: card numbers and full addresses stay in the main process.
-  const addressRows = usable(addresses).map((a) => ({ id: a.id, title: addressLabel(a), sub: [a.data.zip, a.data.country].filter(Boolean).join(' · ') || 'Address' }));
-  const cardRows = usable(cards).map((c) => ({ id: c.id, title: cardLabel(c), sub: c.data.name || 'Card' }));
-  const lists = { bookmarks, folders, tree: B.folderTree(folders), history: recent, passwords: logins, addresses: addressRows, cards: cardRows, favicons: iconsFor([...bookmarks, ...recent, ...logins.map((p) => ({ url: p.origin }))]) };
+  const addressRows = usable(S.addresses).map((a) => ({ id: a.id, title: addressLabel(a), sub: [a.data.zip, a.data.country].filter(Boolean).join(' · ') || 'Address' }));
+  const cardRows = usable(S.cards).map((c) => ({ id: c.id, title: cardLabel(c), sub: c.data.name || 'Card' }));
+  const lists = { bookmarks: S.bookmarks, folders: S.folders, tree: B.folderTree(S.folders), history: recent, passwords: logins, addresses: addressRows, cards: cardRows, favicons: iconsFor([...S.bookmarks, ...recent, ...logins.map((p) => ({ url: p.origin }))]) };
   for (const w of windows) if (live(w)) w.win.webContents.send('lists', lists);
 }
 
 const newTabQuery = (w) => ({
-  total: String(store.totalBlocked),
+  total: String(S.store.totalBlocked),
   mode: w?.kind || 'normal',
   tor: w?.kind === 'tor' ? torStatus() : '',
   wp: !w || w.kind === 'normal' ? wallpaperParam() : 'none',
-  bm: JSON.stringify(bookmarks.slice(0, 8).map(({ url, title }) => ({ url, title, icon: favicons[hostOf(url)] || '' }))),
+  bm: JSON.stringify(S.bookmarks.slice(0, 8).map(({ url, title }) => ({ url, title, icon: S.favicons[hostOf(url)] || '' }))),
 });
 
 // ---------- new tab wallpaper (drawn by ui/wallpapers.js; the ids must match it) ----------
@@ -187,7 +175,7 @@ const WALLPAPER_DIR = () => path.join(app.getPath('userData'), 'wallpaper');
 const IMAGE_TYPES = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif'];
 // What the new tab page draws: the saved choice, with the user's image as a file URL (changed when the file does).
 function wallpaperParam() {
-  const wp = store.wallpaper || 'scene:rampart';
+  const wp = S.store.wallpaper || 'scene:rampart';
   if (!wp.startsWith('image:')) return wp;
   try {
     const file = path.join(WALLPAPER_DIR(), path.basename(wp.slice(6)));
@@ -195,7 +183,7 @@ function wallpaperParam() {
   } catch { return 'scene:rampart'; } // the image is gone
 }
 function setWallpaper(wp) {
-  store.wallpaper = wp;
+  S.store.wallpaper = wp;
   saveStore();
   buildMenu(); // the View menu's radio items
   const param = JSON.stringify(wallpaperParam());
@@ -219,7 +207,7 @@ async function chooseWallpaperImage(w) {
   setWallpaper(`image:${name}`);
 }
 function wallpaperItems(getW) {
-  const cur = store.wallpaper || 'scene:rampart';
+  const cur = S.store.wallpaper || 'scene:rampart';
   const pick = (kind) => Object.entries(WALLPAPERS[kind]).map(([id, label]) => ({ label, type: 'radio', checked: cur === `${kind}:${id}`, click: () => setWallpaper(`${kind}:${id}`) }));
   return [
     { label: 'Scenes', enabled: false }, ...pick('scene'),
@@ -236,14 +224,14 @@ const hostOf = (u) => { try { return new URL(u).hostname; } catch { return ''; }
 const isNewTab = (u) => u.startsWith('file:') && u.includes('newtab.html');
 // Guard turned off in a private or Tor window only last until those windows close (privateAllow), so they leave no trace.
 const privateAllow = new Set();
-const shieldsDown = (u, w) => store.allowlist.includes(hostOf(u)) || (!!w && isPrivate(w) && privateAllow.has(hostOf(u)));
+const shieldsDown = (u, w) => S.store.allowlist.includes(hostOf(u)) || (!!w && isPrivate(w) && privateAllow.has(hostOf(u)));
 // Guard's controls, per site (store.sites[host]) over defaults for all sites (store.shieldDefaults) over these.
 // ads: 'aggressive' blocks every listed request, 'standard' lets the site's own (same-site) requests through, 'allow' blocks none.
 // cookies: 'cross' strips cookies from and to other sites' requests in the page, 'all' strips every cookie, 'allow' none.
 const SHIELD_DEFAULTS = { ads: 'aggressive', https: true, scripts: false, fp: true, cookies: 'cross', social: true, forget: false, referrer: true };
 const privateSites = new Map(); // a private or Tor window's per-site changes: forgotten with those windows, like privateAllow
 const siteOf = (u) => { try { const h = new URL(u).hostname; return getDomain(h) || h; } catch { return ''; } };
-const shieldsFor = (u, w) => ({ ...SHIELD_DEFAULTS, ...store.shieldDefaults, ...store.sites[hostOf(u)], ...(w && isPrivate(w) ? privateSites.get(hostOf(u)) : null) });
+const shieldsFor = (u, w) => ({ ...SHIELD_DEFAULTS, ...S.store.shieldDefaults, ...S.store.sites[hostOf(u)], ...(w && isPrivate(w) ? privateSites.get(hostOf(u)) : null) });
 // The page a request belongs to: the request itself for a top-level navigation, else what the tab shows.
 const pageOf = (d, tab) => (d.resourceType === 'mainFrame' ? d.url : tab?.view.webContents.getURL() || '');
 // Tracking parameters removed from links you open (ones used on every site).
@@ -348,7 +336,7 @@ const noiseSeed = (site) => require('crypto').createHash('sha256').update(NOISE_
 ipcMain.on('shields-frame', (e, href) => {
   const tab = tabOf(e.sender.id);
   const top = e.senderFrame?.parent ? e.sender.getURL() : href;
-  if (!shields || !tab || !/^https?:/.test(top) || shieldsDown(top, tab.w)) return (e.returnValue = null);
+  if (!S.shields || !tab || !/^https?:/.test(top) || shieldsDown(top, tab.w)) return (e.returnValue = null);
   const set = shieldsFor(top, tab.w);
   e.returnValue = { seed: set.fp ? noiseSeed(siteOf(top)) : 0, noCookies: /^https?:/.test(href) && stripCookies(set, href, top), scripts: set.ads === 'allow' ? [] : scriptletsFor(href),
     ytSkip: set.ads !== 'allow' && !e.senderFrame?.parent && YOUTUBE.test(hostOf(href)) };
@@ -364,7 +352,7 @@ function scriptletsFor(href) {
   let u;
   try { u = new URL(href); } catch { return []; }
   if (!/^https?:$/.test(u.protocol)) return [];
-  const { scripts } = shields.getCosmeticsFilters({ url: href, hostname: u.hostname, domain: getDomain(u.hostname) || u.hostname,
+  const { scripts } = S.shields.getCosmeticsFilters({ url: href, hostname: u.hostname, domain: getDomain(u.hostname) || u.hostname,
     getBaseRules: false, getInjectionRules: true, getExtendedRules: false, getRulesFromHostname: true, getRulesFromDOM: false });
   return YOUTUBE.test(u.hostname) ? scripts.filter((s) => !/adPlacements|adSlots|playerAds/.test(s)) : scripts;
 }
@@ -397,7 +385,7 @@ async function setupShields() {
   const count = (tab, url) => {
     if (!tab) return;
     tab.blocked++;
-    store.totalBlocked++;
+    S.store.totalBlocked++;
     tab.log.unshift(url);
     tab.log.length = Math.min(tab.log.length, 200);
     sendState(tab.w);
@@ -445,9 +433,9 @@ async function setupShields() {
     return onInjectCosmetic(Object.create(event, { sender: { value: sender } }), url, msg);
   };
 
-  blocker.enableBlockingInSession(ses);
-  shieldExtras(ses);
-  shields = blocker; // private and Tor sessions turn it on when first used (sessionFor)
+  blocker.enableBlockingInSession(S.ses);
+  shieldExtras(S.ses);
+  S.shields = blocker; // private and Tor sessions turn it on when first used (sessionFor)
 }
 
 // ---------- tabs ----------
@@ -504,7 +492,7 @@ const closePopupsOf = (s) => { for (const b of BrowserWindow.getAllWindows()) if
 // A toast about one tab (crashed, not responding) with a button that acts on it.
 function offerTab(tab, kind, text, run) {
   offer(tab.w, kind, text, run, 'Reload', 60_000);
-  toastOffer.tab = tab;
+  S.toastOffer.tab = tab;
 }
 
 // Find in Page (⌘F): a bar at the top right, over the page. ⌘G / ⇧⌘G or Return / Shift+Return move between matches.
@@ -560,7 +548,7 @@ function createTab(w, url, restore, lazy) {
   wc.on('unresponsive', () => {
     if (tab.w.activeId === wc.id) offerTab(tab, 'hung', "This page isn't responding.", () => { tab.restarting = true; wc.forcefullyCrashRenderer(); wc.reload(); });
   });
-  wc.on('responsive', () => { if (toastOffer?.kind === 'hung' && toastOffer.tab === tab) { clearTimeout(toastTimer); hideView(toastOffer.w, toastOffer.w.toastView); toastOffer = null; } });
+  wc.on('responsive', () => { if (S.toastOffer?.kind === 'hung' && S.toastOffer.tab === tab) { clearTimeout(S.toastTimer); hideView(S.toastOffer.w, S.toastOffer.w.toastView); S.toastOffer = null; } });
   // A page that can't load shows Chromium's empty error page; fill it in. Its address stays the one that failed, so Reload retries.
   wc.on('did-fail-load', (_, code, desc, url, isMainFrame) => {
     if (!isMainFrame || code === -3 || url === tab.fellBack || url === tab.upgraded?.to) return; // -3: stopped or replaced; the others: Guard retries over http
@@ -621,14 +609,14 @@ function createTab(w, url, restore, lazy) {
   watchPlayer(tab);
   wc.on('did-navigate-in-page', (_, url) => { if (isNewTab(url) && url.endsWith('#wallpaper') && tab.w.kind === 'normal') showWallpaperMenu(tab.w); }); // its Wallpaper button
   // Private and Tor windows leave no history and no favicon cache behind.
-  wc.on('did-navigate', (_, url) => { if (tab.reading) leaveReader(tab); tab.readable = false; tab.blocked = 0; tab.log = []; tab.pdf = false; tab.frames = null; tab.cardParts = null; tab.favicon = favicons[hostOf(url)] || ''; if (!isPrivate(tab.w)) recordVisit(url, ''); sendState(tab.w); });
+  wc.on('did-navigate', (_, url) => { if (tab.reading) leaveReader(tab); tab.readable = false; tab.blocked = 0; tab.log = []; tab.pdf = false; tab.frames = null; tab.cardParts = null; tab.favicon = S.favicons[hostOf(url)] || ''; if (!isPrivate(tab.w)) recordVisit(url, ''); sendState(tab.w); });
   // Passwords: a page leaving after a password was typed may have signed in from script (see pwLeaving).
   const wcId = wc.id;
   wc.on('did-start-navigation', (d) => { if (d.isMainFrame && !d.isSameDocument) pwLeaving(tab, wcId); });
   wc.once('destroyed', () => pwForget(wcId));
   wc.on('did-navigate-in-page', (_, url, isMainFrame) => { if (isMainFrame && !isPrivate(tab.w)) recordVisit(url, wc.getTitle()); });
   wc.on('page-title-updated', (_, title) => {
-    if (!isPrivate(tab.w) && history[0]?.url === wc.getURL() && history[0].title !== title) { history[0].title = title; saveHistorySoon(); }
+    if (!isPrivate(tab.w) && S.history[0]?.url === wc.getURL() && S.history[0].title !== title) { S.history[0].title = title; saveHistorySoon(); }
   });
   wc.on('page-favicon-updated', (_, icons) => {
     if (isPrivate(tab.w)) return privateFavicon(tab, icons[0]);
@@ -644,7 +632,7 @@ function createTab(w, url, restore, lazy) {
   w.win.contentView.addChildView(view);
   if (lazy) {
     tab.later = restore;
-    tab.favicon = favicons[hostOf(restore.entries[restore.index]?.url || '')] || '';
+    tab.favicon = S.favicons[hostOf(restore.entries[restore.index]?.url || '')] || '';
     view.setVisible(false);
     sendState(w);
     return wc.id;
@@ -867,7 +855,7 @@ function closeTab(id) {
   const idx = ids.indexOf(id);
   const s = navState(tab);
   if (s.entries.length && !isNewTab(s.entries[s.index]?.url || '')) {
-    const list = isPrivate(w) ? w.closed : closedTabs; // a private window keeps its own, in memory only
+    const list = isPrivate(w) ? w.closed : S.closedTabs; // a private window keeps its own, in memory only
     list.push({ ...s, pos: idx, pinned: !!tab.pinned });
     if (list.length > 25) list.shift();
     if (!isPrivate(w)) saveClosedTabs();
@@ -925,7 +913,7 @@ function layout(w) {
   if (!tab || !live(w)) return;
   const [width, h] = w.win.getContentSize();
   if (w.htmlFull === w.activeId) return tab.view.setBounds({ x: 0, y: 0, width, height: h });
-  const top = uiTop() + (store.showBar ? BAR_HEIGHT : 0);
+  const top = uiTop() + (S.store.showBar ? BAR_HEIGHT : 0);
   const left = sideWidth();
   tab.view.setBounds({ x: left, y: top, width: Math.max(0, width - left - (w.panel ? PANEL_WIDTH : 0)), height: h - top });
   if (w.readerView) w.readerView.setBounds(tab.view.getBounds());
@@ -1043,12 +1031,12 @@ function tabSearchItems(w, reset) {
   const tabs = [...windows].filter((x) => live(x) && x.kind === w.kind).flatMap((x) => [...x.tabs].map(([id, t]) => {
     const page = t.later ? t.later.entries[t.later.index] || {} : { title: t.view.webContents.getTitle(), url: t.view.webContents.getURL() };
     const url = isNewTab(page.url || '') ? '' : page.url || '';
-    return { id, title: page.title || url || 'New Tab', url, icon: favicons[hostOf(url)] || '', active: x === w && id === w.activeId };
+    return { id, title: page.title || url || 'New Tab', url, icon: S.favicons[hostOf(url)] || '', active: x === w && id === w.activeId };
   }));
   // reopenTab(i) always picks from closedTabs, so private and Tor windows list none (⇧⌘T reopens theirs)
-  const closed = isPrivate(w) ? [] : closedTabs.map((t, i) => {
+  const closed = isPrivate(w) ? [] : S.closedTabs.map((t, i) => {
     const p = t.entries[t.index] || {};
-    return { i, title: p.title || p.url || 'Tab', url: p.url || '', icon: favicons[hostOf(p.url)] || '' };
+    return { i, title: p.title || p.url || 'Tab', url: p.url || '', icon: S.favicons[hostOf(p.url)] || '' };
   }).reverse().slice(0, 10);
   return { tabs, closed, reset };
 }
@@ -1059,7 +1047,7 @@ async function showTabSearch(w) {
   const [left, right, bottom] = await w.win.webContents.executeJavaScript(
     "(() => { const r = document.getElementById('tabsearch').getBoundingClientRect(); return [r.left, r.right, r.bottom]; })()");
   const [width, height] = w.win.getContentSize();
-  const vertical = store.verticalTabs;
+  const vertical = S.store.verticalTabs;
   const x = Math.max(8, Math.min(vertical ? left : right - TS_W, width - TS_W - 8));
   const y = Math.max(8, Math.min(bottom + 4, height - TS_H - 8));
   w.win.contentView.addChildView(w.tabSearchView); // re-adding raises it above tab views
@@ -1072,18 +1060,18 @@ async function showTabSearch(w) {
 // Shown without taking focus, so typing elsewhere carries on.
 function showToast(w, text, action, ms = TOAST_MS) {
   if (!live(w)) return;
-  if (toastOffer?.w && toastOffer.w !== w) hideView(toastOffer.w, toastOffer.w.toastView); // one toast at a time
+  if (S.toastOffer?.w && S.toastOffer.w !== w) hideView(S.toastOffer.w, S.toastOffer.w.toastView); // one toast at a time
   const [width, h] = w.win.getContentSize();
   w.win.contentView.addChildView(w.toastView);
   w.toastView.setBounds({ x: Math.round((width - TOAST_W) / 2), y: h - TOAST_H - 16, width: TOAST_W, height: TOAST_H });
   w.toastView.webContents.send('toast', { text, action });
   w.toastView.setVisible(true);
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { toastOffer = null; hideView(w, w.toastView); }, ms);
+  clearTimeout(S.toastTimer);
+  S.toastTimer = setTimeout(() => { S.toastOffer = null; hideView(w, w.toastView); }, ms);
 }
 function offer(w, kind, text, run, label = kind === 'undo' ? 'Undo' : 'Redo', ms) {
   showToast(w, text, label, ms);
-  toastOffer = { kind, run, w };
+  S.toastOffer = { kind, run, w };
 }
 // After a delete: Undo runs `restore`, then offers Redo, which runs `again` (the delete itself, re-offering Undo).
 const offerUndo = (w, text, restore, again) => offer(w, 'undo', text, () => {
@@ -1091,25 +1079,25 @@ const offerUndo = (w, text, restore, again) => offer(w, 'undo', text, () => {
   offer(live(w) ? w : focusedW(), 'redo', text.replace(/^(Deleted|Cleared)/, 'Restored').replace(/ from history$/, ' to history'), again);
 });
 function runPending(kind) {
-  const p = toastOffer;
+  const p = S.toastOffer;
   if (!p || (kind && p.kind !== kind)) return false;
-  clearTimeout(toastTimer);
+  clearTimeout(S.toastTimer);
   hideView(p.w, p.w.toastView);
-  toastOffer = null;
+  S.toastOffer = null;
   p.run();
   return true;
 }
 
 // Delete the history entries `drop` matches, with Undo putting them back in time order.
 function deleteHistory(w, drop, text) {
-  const removed = history.filter(drop);
+  const removed = S.history.filter(drop);
   if (!removed.length) return;
-  history = history.filter((h) => !drop(h));
+  S.history = S.history.filter((h) => !drop(h));
   saveHistory();
   sendLists();
   offerUndo(w, text, () => {
-    const have = new Set(history.map((h) => h.time));
-    history = [...history, ...removed.filter((h) => !have.has(h.time))].sort((a, b) => b.time - a.time);
+    const have = new Set(S.history.map((h) => h.time));
+    S.history = [...S.history, ...removed.filter((h) => !have.has(h.time))].sort((a, b) => b.time - a.time);
     saveHistory();
     sendLists();
   }, () => deleteHistory(live(w) ? w : focusedW(), drop, text));
@@ -1135,7 +1123,7 @@ const EDIT_W = 320;
 const EDIT_H = 214; // must fit ui/bookmark-edit.html
 // Right-click menu for a bookmark anywhere: bar, folder menus, panel, new-tab tiles.
 function bookmarkMenu(w, url) {
-  if (!bookmarks.some((b) => b.url === url)) return;
+  if (!S.bookmarks.some((b) => b.url === url)) return;
   Menu.buildFromTemplate([
     { label: 'Open in New Tab', click: () => { showSuggestions(w, null); createTab(w, url); } },
     { label: 'Edit…', click: () => showEditor(w, url) },
@@ -1146,8 +1134,8 @@ function bookmarkMenu(w, url) {
 
 // Right-click menu for an address-bar suggestion; the list refreshes after a delete.
 function suggestMenu(w, url) {
-  const bm = bookmarks.some((b) => b.url === url);
-  const seen = history.some((h) => h.url === url);
+  const bm = S.bookmarks.some((b) => b.url === url);
+  const seen = S.history.some((h) => h.url === url);
   if (!bm && !seen) return;
   const refresh = () => showSuggestions(w, w.lastSuggest);
   Menu.buildFromTemplate([
@@ -1165,7 +1153,7 @@ function suggestMenu(w, url) {
 
 // Right-click menu for one visit in the history panel.
 function historyMenu(w, time) {
-  const h = history.find((x) => x.time === time);
+  const h = S.history.find((x) => x.time === time);
   if (!h) return;
   Menu.buildFromTemplate([
     { label: 'Open in New Tab', click: () => createTab(w, h.url) },
@@ -1260,7 +1248,7 @@ function tabMenu(id, at) {
   const s = navState(t);
   const page = s.entries[s.index] || {};
   const url = page.url || '';
-  const marked = bookmarks.some((b) => b.url === url);
+  const marked = S.bookmarks.some((b) => b.url === url);
   Menu.buildFromTemplate([
     { label: 'New Tab to the Right', click: () => newTabRightOf(id) },
     ...tabGroupItems(t, id),
@@ -1280,7 +1268,7 @@ function tabMenu(id, at) {
     { label: 'Close Other Tabs', enabled: otherTabs(w, id).length > 0, click: () => closeTabs(id, otherTabs(w, id)) },
     { label: 'Close Tabs to the Right', enabled: tabsRightOf(w, id).length > 0, click: () => closeTabs(id, tabsRightOf(w, id)) },
     { type: 'separator' },
-    { label: store.verticalTabs ? 'Use Horizontal Tabs' : 'Use Vertical Tabs', click: () => commands.toggleVerticalTabs() },
+    { label: S.store.verticalTabs ? 'Use Horizontal Tabs' : 'Use Vertical Tabs', click: () => commands.toggleVerticalTabs() },
   ]).popup({ window: w.win, ...at });
 }
 
@@ -1293,13 +1281,13 @@ async function showActiveTabMenu(w) {
 }
 
 function showEditor(w, url) {
-  const bm = bookmarks.find((b) => b.url === url);
+  const bm = S.bookmarks.find((b) => b.url === url);
   if (!bm || !live(w)) return;
   showSuggestions(w, null);
   const [width] = w.win.getContentSize();
   w.win.contentView.addChildView(w.editView);
   w.editView.setBounds({ x: Math.max(8, width - EDIT_W - 116), y: uiTop() - 4, width: EDIT_W, height: EDIT_H });
-  w.editView.webContents.send('edit', { url: bm.url, title: bm.title, folder: bm.folder || '', tree: B.folderTree(folders) });
+  w.editView.webContents.send('edit', { url: bm.url, title: bm.title, folder: bm.folder || '', tree: B.folderTree(S.folders) });
   w.editView.setVisible(true);
   w.editView.webContents.focus();
 }
@@ -1308,7 +1296,7 @@ function showEditor(w, url) {
 // selected: row to highlight (-1 for none).
 function showOverlay(w, items, rect, selected = -1) {
   if (!items.length) return hideView(w, w.suggestView);
-  items = items.map((i) => ({ ...i, icon: favicons[hostOf(i.url)] || '' }));
+  items = items.map((i) => ({ ...i, icon: S.favicons[hostOf(i.url)] || '' }));
   w.win.contentView.addChildView(w.suggestView); // re-adding raises it above tab views
   w.suggestView.setBounds({ x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: items.length * SUGGEST_ROW + SUGGEST_PAD });
   w.suggestView.webContents.send('suggestions', { items, selected });
@@ -1320,7 +1308,7 @@ function showSuggestions(w, arg) {
   if (!live(w)) return;
   w.openFolder = null;
   if (arg?.query) w.lastSuggest = arg;
-  w.suggestions = arg?.query ? rankSuggestions(arg.query, bookmarks, history) : [];
+  w.suggestions = arg?.query ? rankSuggestions(arg.query, S.bookmarks, S.history) : [];
   w.win.webContents.send('suggestions', w.suggestions);
   showOverlay(w, w.suggestions, arg?.rect);
 }
@@ -1334,8 +1322,8 @@ function showFolderMenu(w, arg) {
   if (id === null || !w.folderRect) return;
   w.openFolder = id;
   const items = [
-    ...folders.filter((f) => f.parent === id).map((f) => ({ folderId: f.id, title: f.name, url: '' })),
-    ...bookmarks.filter((b) => b.folder === id).map((b) => ({ ...b, bookmarked: true })),
+    ...S.folders.filter((f) => f.parent === id).map((f) => ({ folderId: f.id, title: f.name, url: '' })),
+    ...S.bookmarks.filter((b) => b.folder === id).map((b) => ({ ...b, bookmarked: true })),
   ];
   if (!items.length) items.push({ title: '(empty folder)', url: '', empty: true });
   showOverlay(w, items, w.folderRect, items[0].empty ? -1 : arg.select ?? -1);
@@ -1344,7 +1332,7 @@ function showFolderMenu(w, arg) {
 
 // ← in the folder menu: up to the parent folder, or at the top level the previous folder on the bar.
 function folderMenuBack(w) {
-  const parent = folders.find((f) => f.id === w.openFolder)?.parent;
+  const parent = S.folders.find((f) => f.id === w.openFolder)?.parent;
   if (parent) showFolderMenu(w, { id: parent, keep: true, select: 0 });
   else cycleBarFolder(w, -1, true);
 }
@@ -1363,7 +1351,7 @@ async function cycleBarFolder(w, dir = 1, wrap = false) {
   })()`).catch(() => []);
   if (!live(w)) return;
   let top = w.openFolder; // a subfolder counts as the bar folder it is in
-  for (let f; (f = folders.find((x) => x.id === top)) && f.parent;) top = f.parent;
+  for (let f; (f = S.folders.find((x) => x.id === top)) && f.parent;) top = f.parent;
   const i = shown.findIndex((f) => f.id === top);
   let j = i < 0 ? (dir > 0 ? 0 : shown.length - 1) : i + dir;
   if (wrap && shown.length) j = (j + shown.length) % shown.length;
@@ -1376,7 +1364,7 @@ async function cycleBarFolder(w, dir = 1, wrap = false) {
 // No window: every window (for app-wide changes like bookmarks or the bar).
 function sendState(w) {
   if (!w) return windows.forEach(sendState);
-  if (!quitting) saveSessionSoon();
+  if (!S.quitting) saveSessionSoon();
   if (w.pending || !live(w)) return;
   w.pending = true;
   setImmediate(() => {
@@ -1401,7 +1389,7 @@ function sendState(w) {
       logins: loginsFor(url).length + relatedFor(url).length + embeddedLogins(cur).reduce((n, x) => n + x.logins.length, 0),
       signup: !!signupFrame(cur),
       reader: cur?.reading ? 'on' : cur?.readable ? 'available' : '',
-      fillable: !!((addressFrames(cur).length && usable(addresses).length) || (hasCardForm(cur) && usable(cards).length) || signupFrame(cur)),
+      fillable: !!((addressFrames(cur).length && usable(S.addresses).length) || (hasCardForm(cur) && usable(S.cards).length) || signupFrame(cur)),
       url: isNewTab(url) ? '' : url,
       host: isNewTab(url) ? '' : hostOf(url),
       secure: url.startsWith('https:'),
@@ -1410,16 +1398,16 @@ function sendState(w) {
       loading: !!cur?.view.webContents.isLoading(),
       shieldsUp: !shieldsDown(url, w),
       shieldSite: shieldsFor(url, w), // this site's controls, and the defaults for all sites
-      shieldDefaults: { ...SHIELD_DEFAULTS, ...store.shieldDefaults },
-      shieldCustom: !!(store.sites[hostOf(url)] || (isPrivate(w) && privateSites.get(hostOf(url)))),
+      shieldDefaults: { ...SHIELD_DEFAULTS, ...S.store.shieldDefaults },
+      shieldCustom: !!(S.store.sites[hostOf(url)] || (isPrivate(w) && privateSites.get(hostOf(url)))),
       blocked: cur?.blocked ?? 0,
       log: w.panel === 'shields' ? cur?.log ?? [] : [],
-      bookmarked: bookmarks.some((b) => b.url === url),
-      totalBlocked: store.totalBlocked,
+      bookmarked: S.bookmarks.some((b) => b.url === url),
+      totalBlocked: S.store.totalBlocked,
       panel: w.panel,
-      showBar: store.showBar,
-      vertical: store.verticalTabs,
-      collapsed: store.tabsCollapsed,
+      showBar: S.store.showBar,
+      vertical: S.store.verticalTabs,
+      collapsed: S.store.tabsCollapsed,
       kind: w.kind,
       tor: w.kind === 'tor' ? torStatus() : '',
       profile: { name: thisProfile().name, color: thisProfile().color },
@@ -1446,14 +1434,14 @@ const commands = {
   newWindow: (_, w) => createWindow(besides(w)),
   // i: which closed window (index into closedWindows); default the newest.
   reopenWindow: (i) => {
-    const [snap] = closedWindows.splice(Number.isInteger(i) && i >= 0 ? i : closedWindows.length - 1, 1);
+    const [snap] = S.closedWindows.splice(Number.isInteger(i) && i >= 0 ? i : S.closedWindows.length - 1, 1);
     if (!snap) return;
     saveClosedWindows();
     createWindow(snap);
   },
   // ⌃⌥⇧⌘N: every closed window, oldest first so the newest ends up in front.
   reopenAllWindows: () => {
-    const all = closedWindows.splice(0);
+    const all = S.closedWindows.splice(0);
     if (!all.length) return;
     saveClosedWindows();
     for (const snap of all) createWindow(snap);
@@ -1463,10 +1451,10 @@ const commands = {
   // ⇧⌘T in a private or Tor window reopens that window's own closed tabs; a pick from the History menu (i) is a normal one.
   reopenTab: (i, w) => {
     const picked = Number.isInteger(i) && i >= 0;
-    const list = !picked && isPrivate(w) ? w.closed : closedTabs;
+    const list = !picked && isPrivate(w) ? w.closed : S.closedTabs;
     const [t] = list.splice(picked ? i : list.length - 1, 1);
     if (!t) return;
-    if (list === closedTabs) saveClosedTabs();
+    if (list === S.closedTabs) saveClosedTabs();
     const id = createTab(w, null, { entries: t.entries, index: t.index, pinned: t.pinned });
     moveNewestTabTo(w, t.pos);
     sortPinned(w);
@@ -1475,33 +1463,33 @@ const commands = {
   // ⌥⇧⌘T: ⇧⌘T until none are left (newest first, so each goes back where it was); a
   // private or Tor window reopens its own.
   reopenAllTabs: (_, w) => {
-    const list = isPrivate(w) ? w.closed : closedTabs;
+    const list = isPrivate(w) ? w.closed : S.closedTabs;
     while (list.length && live(w)) commands.reopenTab(undefined, w);
   },
   // ⌃⌥⇧⌘T: forget the closed tabs ⌥⇧⌘T would reopen (a private or Tor window: its own).
   clearClosedTabs: (_, w) => {
-    const list = isPrivate(w) ? w.closed : closedTabs;
+    const list = isPrivate(w) ? w.closed : S.closedTabs;
     if (!list.length || !ask(w, `Clear ${list.length} closed tab${list.length > 1 ? 's' : ''}?`, "You won't be able to reopen them.", 'Clear')) return;
     list.length = 0;
     if (!isPrivate(w)) saveClosedTabs();
   },
   // ⌃⌥⌘N: forget every closed window, after asking.
   clearClosedWindows: (_, w) => {
-    const n = closedWindows.length;
+    const n = S.closedWindows.length;
     if (!n || !ask(w, `Clear ${n} closed window${n > 1 ? 's' : ''}?`, "You won't be able to reopen them.", 'Clear')) return;
-    closedWindows.length = 0;
+    S.closedWindows.length = 0;
     saveClosedWindows();
   },
   // ⌃⌥⌘⌫: forget every closed tab (private and Tor windows' own too) and closed window, after asking.
   clearClosedAll: (_, w) => {
     const own = [...windows].filter(isPrivate).reduce((n, x) => n + x.closed.length, 0);
-    const tabs = closedTabs.length + own, wins = closedWindows.length;
+    const tabs = S.closedTabs.length + own, wins = S.closedWindows.length;
     if (!tabs && !wins) return;
     const what = [tabs && `${tabs} closed tab${tabs > 1 ? 's' : ''}`, wins && `${wins} closed window${wins > 1 ? 's' : ''}`].filter(Boolean).join(' and ');
     if (!ask(w, `Clear ${what}?`, "You won't be able to reopen them.", 'Clear')) return;
     for (const x of windows) if (isPrivate(x)) x.closed.length = 0;
-    closedTabs.length = 0;
-    closedWindows.length = 0;
+    S.closedTabs.length = 0;
+    S.closedWindows.length = 0;
     saveClosedTabs();
     saveClosedWindows();
   },
@@ -1539,10 +1527,10 @@ const commands = {
   },
   groupMenu: (g, w) => groupMenu(w, g),
   renameGroup: ({ id, name } = {}, w) => { const g = w.groups.get(id); if (g) { g.name = String(name ?? '').trim().slice(0, 40); sendState(w); } },
-  toggleBar: () => { store.showBar = !store.showBar; saveStore(); windows.forEach(layout); sendState(); },
+  toggleBar: () => { S.store.showBar = !S.store.showBar; saveStore(); windows.forEach(layout); sendState(); },
   // Vertical tabs, and the sidebar collapsed to icons: for every window, remembered.
-  toggleVerticalTabs: () => { store.verticalTabs = !store.verticalTabs; saveStore(); windows.forEach((w) => { placeWindowButtons(w); layout(w); hideOverlays(w); }); sendState(); buildMenu(); },
-  toggleTabsCollapsed: () => { store.tabsCollapsed = !store.tabsCollapsed; saveStore(); windows.forEach(layout); sendState(); },
+  toggleVerticalTabs: () => { S.store.verticalTabs = !S.store.verticalTabs; saveStore(); windows.forEach((w) => { placeWindowButtons(w); layout(w); hideOverlays(w); }); sendState(); buildMenu(); },
+  toggleTabsCollapsed: () => { S.store.tabsCollapsed = !S.store.tabsCollapsed; saveStore(); windows.forEach(layout); sendState(); },
   togglePanel: (name = 'shields', w) => {
     w.panel = w.panel === name ? null : name;
     if (w.panel) w.win.webContents.focus(); // keys go to the panel (ui/app.js), not the page
@@ -1589,24 +1577,24 @@ const commands = {
   renameFolder: ({ id, name }) => applyBookmarks(B.renameFolder(bmState(), id, name)),
   moveFolder: ({ id, parent }) => applyBookmarks(B.moveFolder(bmState(), id, parent)),
   removeFolder: (id, w) => {
-    const f = folders.find((x) => x.id === id);
+    const f = S.folders.find((x) => x.id === id);
     if (f && ask(w, `Delete folder "${f.name}"?`, 'Its bookmarks and subfolders are kept and moved up one level.', 'Delete')) commands.deleteFolder(id, w);
   },
   deleteFolder: (id, w) => { // no prompt: for Redo
-    const f = folders.find((x) => x.id === id);
+    const f = S.folders.find((x) => x.id === id);
     if (!f) return;
-    const index = folders.indexOf(f);
-    const subIds = new Set(folders.filter((x) => x.parent === id).map((x) => x.id));
-    const bmUrls = new Set(bookmarks.filter((b) => b.folder === id).map((b) => b.url));
+    const index = S.folders.indexOf(f);
+    const subIds = new Set(S.folders.filter((x) => x.parent === id).map((x) => x.id));
+    const bmUrls = new Set(S.bookmarks.filter((b) => b.folder === id).map((b) => b.url));
     applyBookmarks(B.removeFolder(bmState(), id));
     offerUndo(w, `Deleted folder “${f.name}”`, () => {
-      if (folders.some((x) => x.id === id)) return;
-      const back = { ...f, parent: folders.some((x) => x.id === f.parent) ? f.parent : '' }; // its parent may be gone since
+      if (S.folders.some((x) => x.id === id)) return;
+      const back = { ...f, parent: S.folders.some((x) => x.id === f.parent) ? f.parent : '' }; // its parent may be gone since
       // Move contents back in, unless they were moved elsewhere in the meantime.
-      const sub = folders.map((x) => (subIds.has(x.id) && x.parent === f.parent ? { ...x, parent: id } : x));
+      const sub = S.folders.map((x) => (subIds.has(x.id) && x.parent === f.parent ? { ...x, parent: id } : x));
       applyBookmarks({
         folders: [...sub.slice(0, index), back, ...sub.slice(index)],
-        bookmarks: bookmarks.map((b) => (bmUrls.has(b.url) && b.folder === f.parent ? { ...b, folder: id } : b)),
+        bookmarks: S.bookmarks.map((b) => (bmUrls.has(b.url) && b.folder === f.parent ? { ...b, folder: id } : b)),
       });
     }, () => commands.deleteFolder(id, live(w) ? w : focusedW()));
   },
@@ -1619,7 +1607,7 @@ const commands = {
   entryMenu: ({ kind, id } = {}, w) => showEntryMenu(w, kind, id),
   saveEntry: (x, w) => saveEntry(w, x),
   removeEntry: ({ kind, id } = {}, w) => {
-    const list = kind === 'card' ? cards : kind === 'address' ? addresses : null;
+    const list = kind === 'card' ? S.cards : kind === 'address' ? S.addresses : null;
     const index = list ? list.findIndex((e) => e.id === id) : -1;
     if (index < 0) return;
     const [old] = list.splice(index, 1);
@@ -1635,16 +1623,16 @@ const commands = {
     }, () => commands.removeEntry({ kind, id }, live(w) ? w : focusedW()));
   },
   removeLogin: (id, w) => {
-    const index = passwords.findIndex((p) => p.id === id);
+    const index = S.passwords.findIndex((p) => p.id === id);
     if (index < 0) return;
-    const old = passwords[index];
-    passwords = passwords.filter((p) => p.id !== id);
+    const old = S.passwords[index];
+    S.passwords = S.passwords.filter((p) => p.id !== id);
     savePasswords();
     sendLists();
     sendState();
     offerUndo(w, `Deleted password for ${old.username || hostLabel(old.origin)}`, () => {
-      if (passwords.some((p) => p.id === id)) return;
-      passwords.splice(Math.min(index, passwords.length), 0, old);
+      if (S.passwords.some((p) => p.id === id)) return;
+      S.passwords.splice(Math.min(index, S.passwords.length), 0, old);
       savePasswords();
       sendLists();
       sendState();
@@ -1659,74 +1647,74 @@ const commands = {
   suggestMenu: (url, w) => (w.openFolder !== null ? bookmarkMenu(w, url) : suggestMenu(w, url)), // same overlay shows folder menus
   // ⌥⇧⌘⌫: delete every bookmark and folder, after asking; Undo puts them back (alongside any added since).
   clearBookmarks: (_, w) => {
-    if (!bookmarks.length && !folders.length) return;
-    if (ask(w, `Delete all ${bookmarks.length} bookmark${bookmarks.length === 1 ? '' : 's'}${folders.length ? ` and ${folders.length} folder${folders.length === 1 ? '' : 's'}` : ''}?`, 'You can undo this for a few seconds.', 'Delete All')) commands.deleteAllBookmarks(null, w);
+    if (!S.bookmarks.length && !S.folders.length) return;
+    if (ask(w, `Delete all ${S.bookmarks.length} bookmark${S.bookmarks.length === 1 ? '' : 's'}${S.folders.length ? ` and ${S.folders.length} folder${S.folders.length === 1 ? '' : 's'}` : ''}?`, 'You can undo this for a few seconds.', 'Delete All')) commands.deleteAllBookmarks(null, w);
   },
   deleteAllBookmarks: (_, w) => { // no prompt: for Redo
-    if (!bookmarks.length && !folders.length) return;
+    if (!S.bookmarks.length && !S.folders.length) return;
     hideView(w, w.editView);
-    const old = { folders, bookmarks };
+    const old = { folders: S.folders, bookmarks: S.bookmarks };
     applyBookmarks({ folders: [], bookmarks: [] });
     offerUndo(w, 'Deleted all bookmarks', () => {
       const ids = new Set(old.folders.map((f) => f.id));
       const urls = new Set(old.bookmarks.map((b) => b.url));
       applyBookmarks({
-        folders: [...old.folders, ...folders.filter((f) => !ids.has(f.id))],
-        bookmarks: [...old.bookmarks, ...bookmarks.filter((b) => !urls.has(b.url))],
+        folders: [...old.folders, ...S.folders.filter((f) => !ids.has(f.id))],
+        bookmarks: [...old.bookmarks, ...S.bookmarks.filter((b) => !urls.has(b.url))],
       });
     }, () => commands.deleteAllBookmarks(null, live(w) ? w : focusedW()));
   },
   removeBookmark: (url, w) => {
-    const index = bookmarks.findIndex((b) => b.url === url);
+    const index = S.bookmarks.findIndex((b) => b.url === url);
     if (index < 0) return;
     hideView(w, w.editView);
-    const old = bookmarks[index];
-    applyBookmarks({ folders, bookmarks: bookmarks.filter((b) => b.url !== url) });
+    const old = S.bookmarks[index];
+    applyBookmarks({ folders: S.folders, bookmarks: S.bookmarks.filter((b) => b.url !== url) });
     offerUndo(w, `Deleted “${old.title || hostOf(url)}”`, () => {
-      if (bookmarks.some((b) => b.url === url)) return;
-      const bm = { ...old, folder: folders.some((f) => f.id === old.folder) ? old.folder : '' }; // its folder may be gone since
-      applyBookmarks({ folders, bookmarks: [...bookmarks.slice(0, index), bm, ...bookmarks.slice(index)] });
+      if (S.bookmarks.some((b) => b.url === url)) return;
+      const bm = { ...old, folder: S.folders.some((f) => f.id === old.folder) ? old.folder : '' }; // its folder may be gone since
+      applyBookmarks({ folders: S.folders, bookmarks: [...S.bookmarks.slice(0, index), bm, ...S.bookmarks.slice(index)] });
     }, () => commands.removeBookmark(url, live(w) ? w : focusedW()));
   },
   toastAction: () => runPending(),
   removeHistory: (time, w) => {
-    const h = history.find((x) => x.time === time);
+    const h = S.history.find((x) => x.time === time);
     if (h) deleteHistory(w, (x) => x.time === time, `Deleted “${h.title || hostOf(h.url)}” from history`);
   },
   clearHistory: (_, w) => {
-    if (!(history.length || closedTabs.length || closedWindows.length) || !ask(w, 'Clear all browsing history?', 'You can undo this for a few seconds.', 'Clear History')) return;
-    closedTabs = []; // they hold visited pages too; Undo does not bring them back
-    closedWindows = [];
+    if (!(S.history.length || S.closedTabs.length || S.closedWindows.length) || !ask(w, 'Clear all browsing history?', 'You can undo this for a few seconds.', 'Clear History')) return;
+    S.closedTabs = []; // they hold visited pages too; Undo does not bring them back
+    S.closedWindows = [];
     saveClosedTabs();
     saveClosedWindows();
     deleteHistory(w, () => true, 'Cleared browsing history');
   },
   // ⌃⌥⇧⌘⌫: Clear Browsing History and Delete All Bookmarks in one go, with one prompt and one Undo.
   clearHistoryAndBookmarks: (_, w) => {
-    if (!(history.length || closedTabs.length || closedWindows.length || bookmarks.length || folders.length)) return;
+    if (!(S.history.length || S.closedTabs.length || S.closedWindows.length || S.bookmarks.length || S.folders.length)) return;
     if (!ask(w, 'Clear all browsing history and delete all bookmarks?', 'You can undo this for a few seconds (closed tabs and windows stay cleared).', 'Clear All')) return;
     commands.wipeHistoryAndBookmarks(null, w);
   },
   wipeHistoryAndBookmarks: (_, w) => { // no prompt: for Redo
-    closedTabs = []; // they hold visited pages too; Undo does not bring them back
-    closedWindows = [];
+    S.closedTabs = []; // they hold visited pages too; Undo does not bring them back
+    S.closedWindows = [];
     saveClosedTabs();
     saveClosedWindows();
     hideView(w, w.editView);
-    const old = { history, folders, bookmarks };
-    history = [];
+    const old = { history: S.history, folders: S.folders, bookmarks: S.bookmarks };
+    S.history = [];
     saveHistory();
     applyBookmarks({ folders: [], bookmarks: [] });
     sendLists();
     offerUndo(w, 'Cleared history and bookmarks', () => {
       const times = new Set(old.history.map((h) => h.time));
-      history = [...history.filter((h) => !times.has(h.time)), ...old.history].sort((a, b) => b.time - a.time);
+      S.history = [...S.history.filter((h) => !times.has(h.time)), ...old.history].sort((a, b) => b.time - a.time);
       saveHistory();
       const ids = new Set(old.folders.map((f) => f.id));
       const urls = new Set(old.bookmarks.map((b) => b.url));
       applyBookmarks({
-        folders: [...old.folders, ...folders.filter((f) => !ids.has(f.id))],
-        bookmarks: [...old.bookmarks, ...bookmarks.filter((b) => !urls.has(b.url))],
+        folders: [...old.folders, ...S.folders.filter((f) => !ids.has(f.id))],
+        bookmarks: [...old.bookmarks, ...S.bookmarks.filter((b) => !urls.has(b.url))],
       });
       sendLists();
     }, () => commands.wipeHistoryAndBookmarks(null, live(w) ? w : focusedW()));
@@ -1735,24 +1723,24 @@ const commands = {
   // or Tor windows'), after asking. Can't be undone. History and bookmarks are kept.
   clearSiteData: async (_, w) => {
     if (!ask(w, 'Clear all site data?', "Cookies, site storage and cache are deleted, so you'll be signed out of sites. This can't be undone. History and bookmarks are kept.", 'Clear Site Data')) return;
-    const sessions = new Set([ses, ...[...windows].map((x) => x.ses)]);
+    const sessions = new Set([S.ses, ...[...windows].map((x) => x.ses)]);
     await Promise.all([...sessions].flatMap((s) => [s.clearStorageData(), s.clearCache(), s.clearAuthCache()]).map((p) => p.catch(() => {})));
-    toastOffer = null; // nothing to undo: ⌘Z must not undo an older delete instead
+    S.toastOffer = null; // nothing to undo: ⌘Z must not undo an older delete instead
     showToast(live(w) ? w : focusedW(), 'Cleared site data');
   },
   // ⌃⌘⌫: cookies only, in every session in use, after asking. Can't be undone.
   clearCookies: async (_, w) => {
     if (!ask(w, 'Clear all cookies?', "You'll be signed out of sites. This can't be undone. Other site data, history and bookmarks are kept.", 'Clear Cookies')) return;
-    const sessions = new Set([ses, ...[...windows].map((x) => x.ses)]);
+    const sessions = new Set([S.ses, ...[...windows].map((x) => x.ses)]);
     await Promise.all([...sessions].map((s) => s.clearStorageData({ storages: ['cookies'] }).catch(() => {})));
-    toastOffer = null; // nothing to undo: ⌘Z must not undo an older delete instead
+    S.toastOffer = null; // nothing to undo: ⌘Z must not undo an older delete instead
     showToast(live(w) ? w : focusedW(), 'Cleared cookies');
   },
   // ⌃⇧⌘⌫: the HTTP cache of every session in use. Harmless (pages just load fresh), so no prompt.
   clearCache: async (_, w) => {
-    const sessions = new Set([ses, ...[...windows].map((x) => x.ses)]);
+    const sessions = new Set([S.ses, ...[...windows].map((x) => x.ses)]);
     await Promise.all([...sessions].map((s) => s.clearCache().catch(() => {})));
-    toastOffer = null; // nothing to undo: ⌘Z must not undo an older delete instead
+    S.toastOffer = null; // nothing to undo: ⌘Z must not undo an older delete instead
     showToast(live(w) ? w : focusedW(), 'Cleared cache');
   },
   // ⌥⇧⌘S: the current site's storage (local storage, IndexedDB, service workers and their caches...) and the
@@ -1776,7 +1764,7 @@ const commands = {
       cookiesOnly || s.clearStorageData({ origin: url.origin, storages: ['filesystem', 'indexdb', 'localstorage', 'shadercache', 'websql', 'serviceworkers', 'cachestorage'] }).catch(() => {}),
     ]);
     if (live(w) && !wc.isDestroyed()) wc.reload();
-    toastOffer = null; // nothing to undo: ⌘Z must not undo an older delete instead
+    S.toastOffer = null; // nothing to undo: ⌘Z must not undo an older delete instead
     showToast(live(w) ? w : focusedW(), `Cleared ${what} for ${host}`);
   },
   clearCookiesHere: (_, w) => commands.clearSiteDataHere(true, w),
@@ -1784,12 +1772,12 @@ const commands = {
   setShield: ({ scope, key, value }, w) => {
     if (!(key in SHIELD_DEFAULTS) || typeof value !== typeof SHIELD_DEFAULTS[key]) return;
     const host = hostOf(active(w)?.getURL() || '');
-    if (scope === 'all') store.shieldDefaults = { ...store.shieldDefaults, [key]: value };
+    if (scope === 'all') S.store.shieldDefaults = { ...S.store.shieldDefaults, [key]: value };
     else if (!host) return;
     else {
-      const sites = isPrivate(w) ? null : store.sites; // a private window's changes stay in memory
+      const sites = isPrivate(w) ? null : S.store.sites; // a private window's changes stay in memory
       const own = { ...(sites ? sites[host] : privateSites.get(host)), [key]: value };
-      if (value === { ...SHIELD_DEFAULTS, ...store.shieldDefaults, ...(sites ? null : store.sites[host]) }[key]) delete own[key]; // same as what it falls back to: follow that
+      if (value === { ...SHIELD_DEFAULTS, ...S.store.shieldDefaults, ...(sites ? null : S.store.sites[host]) }[key]) delete own[key]; // same as what it falls back to: follow that
       const next = Object.keys(own).length ? own : null;
       if (sites) { if (next) sites[host] = next; else delete sites[host]; } else if (next) privateSites.set(host, next); else privateSites.delete(host);
     }
@@ -1799,15 +1787,15 @@ const commands = {
   resetShields: (_, w) => {
     const host = hostOf(active(w)?.getURL() || '');
     if (!host) return;
-    if (isPrivate(w)) privateSites.delete(host); else { delete store.sites[host]; saveStore(); }
+    if (isPrivate(w)) privateSites.delete(host); else { delete S.store.sites[host]; saveStore(); }
     reloadKeepingPanel(w);
   },
   toggleShields: (_, w) => {
     const host = hostOf(active(w)?.getURL() || '');
     if (!host) return;
-    if (store.allowlist.includes(host)) { store.allowlist = store.allowlist.filter((h) => h !== host); saveStore(); }
+    if (S.store.allowlist.includes(host)) { S.store.allowlist = S.store.allowlist.filter((h) => h !== host); saveStore(); }
     else if (isPrivate(w)) privateAllow.has(host) ? privateAllow.delete(host) : privateAllow.add(host); // forgotten with the private windows
-    else { store.allowlist = [...store.allowlist, host]; saveStore(); }
+    else { S.store.allowlist = [...S.store.allowlist, host]; saveStore(); }
     reloadKeepingPanel(w);
   },
 };
@@ -1827,7 +1815,7 @@ function reloadKeepingPanel(w) {
 ipcMain.on('cmd', (e, name, arg) => {
   const w = [...windows].find((x) => live(x) && [x.win.webContents, x.suggestView?.webContents, x.editView?.webContents, x.dlView?.webContents, x.findView?.webContents, x.toastView?.webContents, x.tabSearchView?.webContents].includes(e.sender));
   if (w) commands[name]?.(arg, w);
-  else if (settingsWin && !settingsWin.isDestroyed() && e.sender === settingsWin.webContents) settingsCommands[name]?.(arg); // it can only change settings
+  else if (S.settingsWin && !S.settingsWin.isDestroyed() && e.sender === S.settingsWin.webContents) settingsCommands[name]?.(arg); // it can only change settings
 });
 
 // A saved tab's title for a menu, cut to `max` characters.
@@ -1843,7 +1831,7 @@ const menuIcons = new Map(); // host -> NativeImage, or null while converting / 
 const menuIcon = (t) => urlIcon(t?.entries[t.index]?.url || '');
 function urlIcon(url) {
   const host = hostOf(url);
-  const data = favicons[host];
+  const data = S.favicons[host];
   if (!data) return undefined;
   if (menuIcons.has(host)) return menuIcons.get(host) || undefined;
   const ui = [...windows].find(live)?.win.webContents;
@@ -1868,12 +1856,12 @@ function urlIcon(url) {
 function recentlyClosed(getW) {
   return [
     { type: 'separator' },
-    ...(closedTabs.length ? [{ label: 'Recently Closed Tabs', enabled: false }] : []),
-    ...closedTabs.map((t, i) => [t, i]).reverse().slice(0, 15).map(([t, i]) => ({
+    ...(S.closedTabs.length ? [{ label: 'Recently Closed Tabs', enabled: false }] : []),
+    ...S.closedTabs.map((t, i) => [t, i]).reverse().slice(0, 15).map(([t, i]) => ({
       label: pageLabel(t), icon: menuIcon(t), click: () => { const w = getW(); if (w) commands.reopenTab(i, w); },
     })),
-    ...(closedWindows.length ? [...(closedTabs.length ? [{ type: 'separator' }] : []), { label: 'Recently Closed Windows', enabled: false }] : []),
-    ...closedWindows.map((s, i) => [s, i]).reverse().map(([s, i]) => {
+    ...(S.closedWindows.length ? [...(S.closedTabs.length ? [{ type: 'separator' }] : []), { label: 'Recently Closed Windows', enabled: false }] : []),
+    ...S.closedWindows.map((s, i) => [s, i]).reverse().map(([s, i]) => {
       const tabs = s.tabs.filter(Boolean);
       const first = tabs[Math.max(0, s.tabs.slice(0, s.active).filter(Boolean).length)] || tabs[0]; // its active tab, else the first
       const more = tabs.length > 1 ? ` and ${tabs.length - 1} more tab${tabs.length > 2 ? 's' : ''}` : '';
@@ -1885,11 +1873,11 @@ function recentlyClosed(getW) {
 // Bookmarks as menu items, folders as submenus, in bar order; getW gives the window a bookmark opens in.
 function bookmarkItems(getW) {
   const level = (parent) => [
-    ...folders.filter((f) => f.parent === parent).map((f) => {
+    ...S.folders.filter((f) => f.parent === parent).map((f) => {
       const sub = level(f.id);
       return { label: f.name, submenu: sub.length ? sub : [{ label: '(empty folder)', enabled: false }] };
     }),
-    ...bookmarks.filter((b) => b.folder === parent).map((b) => ({
+    ...S.bookmarks.filter((b) => b.folder === parent).map((b) => ({
       label: pageLabel({ entries: [b], index: 0 }),
       icon: urlIcon(b.url),
       click: () => { const w = getW(); if (w) commands.open(b.url, w); },
@@ -2005,7 +1993,7 @@ function appItems(withServices) {
       : { label: 'Make Bastion Your Default Browser…', click: () => { app.setAsDefaultProtocolClient('http'); app.setAsDefaultProtocolClient('https'); } },
     ...(UPDATE_REPO ? [
       { label: 'Check for Updates…', click: () => checkForUpdates(true) },
-      { label: 'Check for Updates Automatically', type: 'checkbox', checked: store.updateChecks, click: (item) => { store.updateChecks = item.checked; saveStore(); } },
+      { label: 'Check for Updates Automatically', type: 'checkbox', checked: S.store.updateChecks, click: (item) => { S.store.updateChecks = item.checked; saveStore(); } },
     ] : []),
     { type: 'separator' },
     ...(withServices ? [{ role: 'services' }, { type: 'separator' }] : []),
@@ -2079,9 +2067,9 @@ function viewItems(getW) {
     { label: 'Reading Mode', accelerator: 'CmdOrCtrl+Shift+R', click: run('reader') },
     { label: 'YouTube Videos', submenu: [ // store.ytPlayer: true = Bastion Player, 'ask' = ask each time, false = YouTube
       ...[['Open in Bastion Player', true], ['Ask Each Time', 'ask'], ['Open on YouTube', false]].map(([label, v]) => (
-        { label, type: 'radio', checked: store.ytPlayer === v, click: () => { store.ytPlayer = v; saveStore(); } })),
+        { label, type: 'radio', checked: S.store.ytPlayer === v, click: () => { S.store.ytPlayer = v; saveStore(); } })),
     ] },
-    { label: 'Vertical Tabs', type: 'checkbox', checked: store.verticalTabs, click: () => commands.toggleVerticalTabs() },
+    { label: 'Vertical Tabs', type: 'checkbox', checked: S.store.verticalTabs, click: () => commands.toggleVerticalTabs() },
     { type: 'separator' },
     { label: 'Zoom In', accelerator: 'CmdOrCtrl+=', click: zoom(0.5) },
     { label: 'Zoom Out', accelerator: 'CmdOrCtrl+-', click: zoom(-0.5) },
@@ -2235,11 +2223,11 @@ function createWindow(saved = {}, empty = false, kind = 'normal') {
     enableLargerThanScreen: true, // a fullscreen video's window covers the menu bar too (coverScreen)
     backgroundColor: windowColor(kind),
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
-    trafficLightPosition: store.verticalTabs ? { x: 14, y: 16 } : { x: 14, y: 13 },
+    trafficLightPosition: S.store.verticalTabs ? { x: 14, y: 16 } : { x: 14, y: 13 },
     webPreferences: { preload: path.join(__dirname, 'ui', 'preload.js'), sandbox: true, contextIsolation: true },
   });
   windows.add(w);
-  lastW = w;
+  S.lastW = w;
   w.win.loadFile(path.join(__dirname, 'ui', 'index.html'), { query: { platform: process.platform } });
   w.win.webContents.on('did-finish-load', () => { // bookmarks bar needs the list at startup
     sendLists();
@@ -2247,7 +2235,7 @@ function createWindow(saved = {}, empty = false, kind = 'normal') {
     buildMenu(); // menu icons need a window to draw them
     sendDownloads();
   });
-  w.win.on('focus', () => { lastW = w; if (w.coverBounds) w.win.setAlwaysOnTop(true, 'screen-saver'); });
+  w.win.on('focus', () => { S.lastW = w; if (w.coverBounds) w.win.setAlwaysOnTop(true, 'screen-saver'); });
   w.win.on('blur', () => { if (w.coverBounds) w.win.setAlwaysOnTop(false); }); // a fullscreen video doesn't sit over other apps
   // The green button or ⌃⌘F ends the window's fullscreen but not the page's: end that too, so the tabs and toolbar come back.
   w.win.on('leave-full-screen', () => {
@@ -2256,12 +2244,12 @@ function createWindow(saved = {}, empty = false, kind = 'normal') {
   });
   w.win.on('resize', () => { layout(w); hideOverlays(w); hideView(w, w.toastView); hideView(w, w.tabSearchView); if (w.findView.getVisible()) placeFind(w); });
   w.win.on('close', () => { // tabs are still there; closing the last tab saves an empty session
-    if (quitting || isPrivate(w)) return; // private and Tor windows can't be reopened
+    if (S.quitting || isPrivate(w)) return; // private and Tor windows can't be reopened
     if ([...windows].filter((x) => !isPrivate(x)).length === 1) return saveSession();
     const snap = snapshot(w);
     if (!snap.tabs.some(Boolean)) return; // nothing worth reopening
-    closedWindows.push(snap);
-    if (closedWindows.length > 10) closedWindows.shift();
+    S.closedWindows.push(snap);
+    if (S.closedWindows.length > 10) S.closedWindows.shift();
     saveClosedWindows();
   });
   w.win.on('closed', () => {
@@ -2269,9 +2257,9 @@ function createWindow(saved = {}, empty = false, kind = 'normal') {
     for (const t of w.tabs.values()) t.view.webContents.close(); // stop its pages, sound included
     for (const v of [w.suggestView, w.editView, w.dlView, w.findView, w.toastView, w.tabSearchView]) v?.webContents.close();
     w.tabs.clear();
-    if (toastOffer?.w === w) { clearTimeout(toastTimer); toastOffer = null; }
-    if (lastW === w) lastW = [...windows].pop() || null;
-    if (!quitting && windows.size) saveSession();
+    if (S.toastOffer?.w === w) { clearTimeout(S.toastTimer); S.toastOffer = null; }
+    if (S.lastW === w) S.lastW = [...windows].pop() || null;
+    if (!S.quitting && windows.size) saveSession();
     if (isPrivate(w) && ![...windows].some((x) => x.kind === w.kind)) endPrivate(w.kind);
   });
   createSuggestView(w);
@@ -2293,9 +2281,6 @@ function createWindow(saved = {}, empty = false, kind = 'normal') {
 // only happens when you ask. A login fills its own site, or a related one (www. or not, a subdomain or parent domain),
 // never an https login into an http page; cards only fill secure (https) pages. Showing or copying a password, and
 // filling or copying a card, asks for Touch ID, or the Mac's login password on Macs without it.
-let passwords = []; // { id, origin, username, enc (base64), created, used }
-let addresses = []; // { id, data: { name, organization, street, city, state, zip, country, phone, email }, created, used }
-let cards = []; // { id, data: { name, number, exp ('MM/YY' or '') }, created, used }; data is decrypted in memory only
 let pendingUser = new Map(); // webContents id -> { username, at }: two-step logins give the username a page before
 const typed = new Map(); // webContents id -> { origin, username, password }: typed, not submitted yet
 let authUntil = 0;
@@ -2304,24 +2289,24 @@ const ADDRESS_KEYS = ['name', 'organization', 'street', 'city', 'state', 'zip', 
 const newId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 const seal = (s) => safeStorage.encryptString(s).toString('base64');
 const unseal = (enc) => { try { return safeStorage.decryptString(Buffer.from(enc, 'base64')); } catch { return null; } };
-const savePasswords = () => writeJson(dataFile('passwords.json'), passwords);
+const savePasswords = () => writeJson(dataFile('passwords.json'), S.passwords);
 // An entry that couldn't be decrypted (Keychain refused) keeps its old `enc`, so saving never loses it.
 const sealAll = (list) => list.map(({ data, enc, ...e }) => ({ ...e, enc: data ? seal(JSON.stringify(data)) : enc }));
-const saveAutofill = () => writeJson(dataFile('autofill.json'), { addresses: sealAll(addresses), cards: sealAll(cards) });
+const saveAutofill = () => writeJson(dataFile('autofill.json'), { addresses: sealAll(S.addresses), cards: sealAll(S.cards) });
 function loadAutofill() {
   let f = {};
   f = loadJson(dataFile('autofill.json'), {}) || {};
   const open = (list) => (Array.isArray(list) ? list : []).map((e) => {
     try { return { ...e, data: JSON.parse(unseal(e.enc)) || null }; } catch { return { ...e, data: null }; }
   });
-  addresses = open(f.addresses);
-  cards = open(f.cards);
+  S.addresses = open(f.addresses);
+  S.cards = open(f.cards);
 }
 const originOf = (u) => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.origin : ''; } catch { return ''; } };
 const reveal = (p) => unseal(p.enc);
 const hostLabel = (origin) => { try { return new URL(origin).host; } catch { return origin; } };
-const loginsFor = (url) => { const o = originOf(url); return o ? passwords.filter((p) => p.origin === o) : []; };
-const relatedFor = (url) => { const o = originOf(url); return o ? passwords.filter((p) => related(p.origin, o)) : []; };
+const loginsFor = (url) => { const o = originOf(url); return o ? S.passwords.filter((p) => p.origin === o) : []; };
+const relatedFor = (url) => { const o = originOf(url); return o ? S.passwords.filter((p) => related(p.origin, o)) : []; };
 const usable = (list) => list.filter((e) => e.data);
 const firstLine = (s) => String(s || '').split('\n')[0];
 const addressLabel = (a) => [a.data.name, firstLine(a.data.street), a.data.city].filter(Boolean).join(', ') || '(address)';
@@ -2425,7 +2410,7 @@ function embeddedLogins(tab) {
     const origin = originOf(x.frame.url);
     if (!origin || origin === top || seen.has(origin)) return [];
     seen.add(origin);
-    return [{ frame: x.frame, origin, logins: passwords.filter((p) => p.origin === origin || related(p.origin, origin)) }];
+    return [{ frame: x.frame, origin, logins: S.passwords.filter((p) => p.origin === origin || related(p.origin, origin)) }];
   });
 }
 ipcMain.on('pw-user', (e, username) => {
@@ -2451,20 +2436,20 @@ function pwLeaving(tab, id) {
 }
 function pwForget(id) { typed.delete(id); pendingUser.delete(id); }
 function offerLogin(tab, origin, username, password, id) {
-  if (!origin || (store.pwNever || []).includes(origin)) return;
+  if (!origin || (S.store.pwNever || []).includes(origin)) return;
   const earlier = pendingUser.get(id);
   if (!username && earlier && Date.now() - earlier.at < 10 * 60_000) username = earlier.username;
   pendingUser.delete(id);
-  const same = passwords.find((p) => p.origin === origin && p.username === username);
+  const same = S.passwords.find((p) => p.origin === origin && p.username === username);
   if (same && reveal(same) === password) { same.used = Date.now(); savePasswords(); return; } // already saved
   if (!safeStorage.isEncryptionAvailable()) return; // never store a password unencrypted
   const who = username || 'this login';
   offer(tab.w, 'save', same ? `Update the password for ${who} on ${hostLabel(origin)}?` : `Save password for ${who} on ${hostLabel(origin)}?`, () => {
     const enc = seal(password);
     const now = Date.now();
-    const cur = passwords.find((p) => p.origin === origin && p.username === username);
+    const cur = S.passwords.find((p) => p.origin === origin && p.username === username);
     if (cur) Object.assign(cur, { enc, used: now });
-    else passwords.push({ id: newId(), origin, username, enc, created: now, used: now });
+    else S.passwords.push({ id: newId(), origin, username, enc, created: now, used: now });
     savePasswords();
     sendLists();
     sendState();
@@ -2500,14 +2485,14 @@ ipcMain.on('af-submit', (e, got) => {
     card = cleanCard({ number: parts.ccnumber, name: here.name || parts.ccname, exp: here.exp || parts.ccexp || (parts.ccmonth && parts.ccyear ? `${parts.ccmonth}/${parts.ccyear}` : '') });
     if (card) tab.cardParts = null;
   }
-  if (address && (!address.street || addresses.some((a) => a.data && sameAddress(a.data, address)))) address = null;
-  if (card && cards.some((c) => c.data?.number === card.number)) card = null;
+  if (address && (!address.street || S.addresses.some((a) => a.data && sameAddress(a.data, address)))) address = null;
+  if (card && S.cards.some((c) => c.data?.number === card.number)) card = null;
   if (!address && !card) return;
   const cardText = card && `this card (${cardLabel({ data: card })})`;
   offer(tab.w, 'save', `Save ${card && address ? `${cardText} and address` : card ? cardText : 'this address'} for autofill?`, () => {
     const now = Date.now();
-    if (address) addresses.push({ id: newId(), data: address, created: now, used: now });
-    if (card) cards.push({ id: newId(), data: card, created: now, used: now });
+    if (address) S.addresses.push({ id: newId(), data: address, created: now, used: now });
+    if (card) S.cards.push({ id: newId(), data: card, created: now, used: now });
     saveAutofill();
     sendLists();
     sendState();
@@ -2554,8 +2539,8 @@ function showLoginsMenu(w, at) {
   const mine = loginsFor(url).sort(byUse);
   const near = relatedFor(url).sort(byUse);
   const host = hostLabel(originOf(url)) || 'this page';
-  const addrs = addressFrames(tab).length ? usable(addresses).sort(byUse) : [];
-  const cardList = hasCardForm(tab) ? usable(cards).sort(byUse) : [];
+  const addrs = addressFrames(tab).length ? usable(S.addresses).sort(byUse) : [];
+  const cardList = hasCardForm(tab) ? usable(S.cards).sort(byUse) : [];
   const embedded = embeddedLogins(tab).filter((x) => x.logins.length);
   const heading = (label) => ({ label, enabled: false });
   const signup = signupFrame(tab);
@@ -2573,15 +2558,15 @@ function showLoginsMenu(w, at) {
     ...(cardList.length ? [{ type: 'separator' }, heading('Fill a card'), ...cardList.map((c) => ({ label: cardLabel(c), click: () => fillEntry(w, 'card', c) }))] : []),
     { type: 'separator' },
     { label: 'Manage Passwords & Autofill…', click: () => { if (w.panel !== 'passwords') commands.togglePanel('passwords', w); } },
-    ...(originOf(url) ? [(store.pwNever || []).includes(originOf(url))
-      ? { label: `Offer to Save Passwords on ${host}`, click: () => { store.pwNever = store.pwNever.filter((o) => o !== originOf(url)); saveStore(); } }
-      : { label: `Never Save Passwords on ${host}`, click: () => { store.pwNever = [...(store.pwNever || []), originOf(url)]; saveStore(); } }] : []),
+    ...(originOf(url) ? [(S.store.pwNever || []).includes(originOf(url))
+      ? { label: `Offer to Save Passwords on ${host}`, click: () => { S.store.pwNever = S.store.pwNever.filter((o) => o !== originOf(url)); saveStore(); } }
+      : { label: `Never Save Passwords on ${host}`, click: () => { S.store.pwNever = [...(S.store.pwNever || []), originOf(url)]; saveStore(); } }] : []),
   ]).popup({ window: w.win, x: Math.round(at?.x ?? 100), y: Math.round(at?.y ?? 80) });
 }
 const editEntry = (w, x) => { if (live(w)) w.win.webContents.send('af-edit', x); };
 // A login row in the panel.
 function showLoginMenu(w, id) {
-  const p = passwords.find((x) => x.id === id);
+  const p = S.passwords.find((x) => x.id === id);
   if (!p || !live(w)) return;
   const o = originOf(active(w)?.getURL() || '');
   const fits = (origin) => origin === p.origin || related(p.origin, origin);
@@ -2618,7 +2603,7 @@ function copySecret(w, secret, what) {
 }
 // An address or card row in the panel.
 function showEntryMenu(w, kind, id) {
-  const e = (kind === 'card' ? cards : addresses).find((x) => x.id === id);
+  const e = (kind === 'card' ? S.cards : S.addresses).find((x) => x.id === id);
   if (!e?.data || !live(w)) return;
   const tab = w.tabs.get(w.activeId);
   const fits = kind === 'card' ? hasCardForm(tab) : addressFrames(tab).length > 0;
@@ -2646,15 +2631,15 @@ function saveEntry(w, x) {
     if (!origin) return reply({ error: 'Enter the site, like example.com.' });
     const username = String(f.username || '').trim().slice(0, 500);
     const password = typeof f.password === 'string' ? f.password.slice(0, 1000) : '';
-    const p = x.id ? passwords.find((q) => q.id === x.id) : null;
+    const p = x.id ? S.passwords.find((q) => q.id === x.id) : null;
     if (x.id && !p) return reply({ error: 'That login was deleted.' });
     if (!p && !password) return reply({ error: 'Enter the password.' });
-    if (passwords.some((q) => q !== p && q.origin === origin && q.username === username)) return reply({ error: `A login for ${username || '(no username)'} on ${hostLabel(origin)} is already saved.` });
+    if (S.passwords.some((q) => q !== p && q.origin === origin && q.username === username)) return reply({ error: `A login for ${username || '(no username)'} on ${hostLabel(origin)} is already saved.` });
     if (p) Object.assign(p, { origin, username }, password ? { enc: seal(password) } : {});
-    else passwords.push({ id: newId(), origin, username, enc: seal(password), created: now, used: now });
+    else S.passwords.push({ id: newId(), origin, username, enc: seal(password), created: now, used: now });
     savePasswords();
   } else if (x?.kind === 'address' || x?.kind === 'card') {
-    const list = x.kind === 'card' ? cards : addresses;
+    const list = x.kind === 'card' ? S.cards : S.addresses;
     const e = x.id ? list.find((q) => q.id === x.id) : null;
     if (x.id && !e?.data) return reply({ error: 'That entry was deleted.' });
     let data;
@@ -2665,7 +2650,7 @@ function saveEntry(w, x) {
       data = cleanCard(f, e?.data.number);
       if (!data) return reply({ error: "That card number isn't valid." });
       if (f.exp && !data.exp) return reply({ error: 'Enter the expiry as MM/YY.' });
-      if (cards.some((c) => c !== e && c.data?.number === data.number)) return reply({ error: 'That card is already saved.' });
+      if (S.cards.some((c) => c !== e && c.data?.number === data.number)) return reply({ error: 'That card is already saved.' });
     }
     if (e) e.data = data;
     else list.push({ id: newId(), data, created: now, used: now });
@@ -2683,13 +2668,12 @@ function saveEntry(w, x) {
 // of their downloads still running, go when the last private / Tor window closes. Not kept after quitting.
 // While anything downloads, the Mac is kept from idle sleep. Closing the lid still sleeps it (no app can stop that,
 // short of clamshell mode on power with an external display), so a download cut off by sleep resumes on wake.
-let downloads = []; // { id, ses, name, path, received, total, state: 'progressing' | 'paused' | 'completed' | 'cancelled' | 'interrupted', item (while running), dl (always) }
 let awakeBlocker = null;
 let downloadSeq = 0;
 let downloadsTimer = null;
 const watchedSessions = new Set();
 function freeDownloadPath(dir, name) {
-  const taken = (p) => fs.existsSync(p) || downloads.some((d) => d.path === p);
+  const taken = (p) => fs.existsSync(p) || S.downloads.some((d) => d.path === p);
   const ext = path.extname(name), base = path.basename(name, ext) || 'download';
   let p = path.join(dir, base + ext);
   for (let i = 1; taken(p); i++) p = path.join(dir, `${base} (${i})${ext}`);
@@ -2706,9 +2690,9 @@ function watchDownloads(s) {
     } else {
       item.setSavePath(freeDownloadPath(app.getPath('downloads'), item.getFilename() || 'download'));
       d = { id: ++downloadSeq, ses: s, name: path.basename(item.getSavePath()), path: item.getSavePath(), received: 0, total: item.getTotalBytes(), state: 'progressing', item, dl: item };
-      downloads.push(d);
-      const finished = downloads.filter((x) => !x.item);
-      if (finished.length > 30) downloads = downloads.filter((x) => x !== finished[0]);
+      S.downloads.push(d);
+      const finished = S.downloads.filter((x) => !x.item);
+      if (finished.length > 30) S.downloads = S.downloads.filter((x) => x !== finished[0]);
     }
     d.url = item.getURL();
     item.on('updated', (_, state) => {
@@ -2733,12 +2717,12 @@ function watchDownloads(s) {
 function sendDownloads() {
   clearTimeout(downloadsTimer);
   downloadsTimer = null;
-  const busy = downloads.some((d) => d.item && d.state === 'progressing');
+  const busy = S.downloads.some((d) => d.item && d.state === 'progressing');
   if (busy && awakeBlocker === null) awakeBlocker = powerSaveBlocker.start('prevent-app-suspension');
   else if (!busy && awakeBlocker !== null) { powerSaveBlocker.stop(awakeBlocker); awakeBlocker = null; }
   for (const w of windows) {
     if (!live(w)) continue;
-    const mine = downloads.filter((d) => d.ses === w.ses);
+    const mine = S.downloads.filter((d) => d.ses === w.ses);
     const running = mine.filter((d) => d.item);
     const total = running.reduce((n, d) => n + d.total, 0);
     const progress = !running.length ? 1 : running.some((d) => !d.total) ? -1 : running.reduce((n, d) => n + d.received, 0) / total;
@@ -2758,7 +2742,7 @@ function downloadStatus(d) {
 async function showDownloadsMenu(w, at) {
   const copied = await copiedAddress();
   if (!live(w)) return;
-  const mine = downloads.filter((d) => d.ses === w.ses).reverse();
+  const mine = S.downloads.filter((d) => d.ses === w.ses).reverse();
   const items = mine.map((d) => {
     const label = `${d.name}  —  ${downloadStatus(d)}`;
     const there = d.state === 'completed' && fs.existsSync(d.path);
@@ -2774,14 +2758,14 @@ async function showDownloadsMenu(w, at) {
       { label: 'Resume from Copied Address', enabled: !!copied && fs.existsSync(d.path), click: () => resumeFromAddress(d, copied) },
       { type: 'separator' },
       copyLink,
-      { label: 'Remove from List', click: () => { downloads = downloads.filter((x) => x !== d); sendDownloads(); } },
+      { label: 'Remove from List', click: () => { S.downloads = S.downloads.filter((x) => x !== d); sendDownloads(); } },
     ] };
     return { label, submenu: [
       { label: 'Open', enabled: there, click: () => shell.openPath(d.path) },
       { label: 'Show in Finder', enabled: there, click: () => shell.showItemInFolder(d.path) },
       { type: 'separator' },
       copyLink,
-      { label: 'Remove from List', click: () => { downloads = downloads.filter((x) => x !== d); sendDownloads(); } },
+      { label: 'Remove from List', click: () => { S.downloads = S.downloads.filter((x) => x !== d); sendDownloads(); } },
     ] };
   });
   const pdf = w.tabs.get(w.activeId)?.pdf && active(w);
@@ -2791,7 +2775,7 @@ async function showDownloadsMenu(w, at) {
     { type: 'separator' },
     { label: 'Download Addresses…', accelerator: 'Shift+CmdOrCtrl+L', click: () => showDownloadPanel(w) },
     { label: 'Open Downloads Folder', click: () => shell.openPath(app.getPath('downloads')) },
-    { label: 'Clear Finished Downloads', enabled: mine.some((d) => !d.item), click: () => { downloads = downloads.filter((d) => d.ses !== w.ses || d.item); sendDownloads(); } },
+    { label: 'Clear Finished Downloads', enabled: mine.some((d) => !d.item), click: () => { S.downloads = S.downloads.filter((d) => d.ses !== w.ses || d.item); sendDownloads(); } },
   ]).popup({ window: w.win, x: Math.round(at?.x ?? 100), y: Math.round(at?.y ?? 80) });
 }
 // Download Addresses (⇧⌘L), like a download manager's link grabber: a panel under the toolbar takes one or more
@@ -2843,7 +2827,7 @@ function resumeFromAddress(d, url) {
 }
 // After sleep the network takes a moment to come back; then pick up whatever sleep cut off (tried twice).
 function resumeAfterWake() {
-  for (const delay of [5000, 20000]) setTimeout(() => downloads.forEach(resumeDownload), delay);
+  for (const delay of [5000, 20000]) setTimeout(() => S.downloads.forEach(resumeDownload), delay);
 }
 
 // Keyboard: under the download button if it shows, else at the right of the toolbar.
@@ -2860,11 +2844,11 @@ async function showActiveDownloadsMenu(w) {
 // and each session's cookies, cache and storage are wiped when its last window closes.
 const isPrivate = (w) => w.kind !== 'normal';
 function sessionFor(kind) {
-  if (kind === 'normal') return watchFullscreen(ses);
+  if (kind === 'normal') return watchFullscreen(S.ses);
   const s = watchFullscreen(session.fromPartition(kind === 'tor' ? 'bastion-tor' : 'bastion-private'));
   watchDownloads(s);
   if (!watchedPw.has(s)) { watchedPw.add(s); watchPasswords(s); }
-  if (shields && !shieldedSessions.has(s)) { shieldSession(s); shieldedSessions.add(s); }
+  if (S.shields && !shieldedSessions.has(s)) { shieldSession(s); shieldedSessions.add(s); }
   servePlayer(s);
   return s;
 }
@@ -2927,7 +2911,7 @@ const shieldedSessions = new Set();
 // session. So for these sessions add just its per-session parts: the cosmetic-filter preload and the request hooks.
 function shieldSession(s) {
   s.registerPreloadScript({ type: 'frame', filePath: require.resolve('@ghostery/adblocker-electron-preload') });
-  s.webRequest.onHeadersReceived({ urls: ['<all_urls>'] }, (d, cb) => shields.onHeadersReceived(d, cb));
+  s.webRequest.onHeadersReceived({ urls: ['<all_urls>'] }, (d, cb) => S.shields.onHeadersReceived(d, cb));
   shieldExtras(s);
 }
 // Guard's own parts, beyond the engine: cookie stripping on requests, and the in-page protections (ui/shields.js).
@@ -2963,8 +2947,8 @@ async function closeWindowsOf(...kinds) {
 
 function endPrivate(kind) {
   const s = sessionFor(kind);
-  for (const d of downloads) if (d.ses === s) d.item?.cancel(); // like Chrome: a private download stops with its windows
-  downloads = downloads.filter((d) => d.ses !== s);
+  for (const d of S.downloads) if (d.ses === s) d.item?.cancel(); // like Chrome: a private download stops with its windows
+  S.downloads = S.downloads.filter((d) => d.ses !== s);
   closePopupsOf(s);
   s.clearStorageData().catch(() => {});
   s.clearCache().catch(() => {});
@@ -3046,7 +3030,7 @@ async function launchTor() {
     }
   });
   proc.on('error', () => { t.failed = true; torChanged(); });
-  proc.on('exit', () => { if (tor === t) { t.failed = t.progress < 100 || !quitting; torChanged(); tor = null; } });
+  proc.on('exit', () => { if (tor === t) { t.failed = t.progress < 100 || !S.quitting; torChanged(); tor = null; } });
   // Every request from Tor windows goes through tor's SOCKS port (host names are resolved by Tor too), localhost included.
   await sessionFor('tor').setProxy({ proxyRules: `socks5://127.0.0.1:${port}`, proxyBypassRules: '<-loopback>' });
   return t;
@@ -3165,8 +3149,7 @@ function profileItems(getW) {
   ];
 }
 // Links and files from other apps (macOS sends these to the default browser), possibly before the first window exists.
-let pendingOpens = [];
-const whenWindows = (open) => (pendingOpens ? pendingOpens.push(open) : open());
+const whenWindows = (open) => (S.pendingOpens ? S.pendingOpens.push(open) : open());
 function frontWindow() {
   const w = [...windows].find((x) => live(x) && x.kind === 'normal') || createWindow({ tabs: [] }, true);
   w.win.show();
@@ -3525,13 +3508,13 @@ function pruneArchives(...states) {
 const PLAYER_REFERRER = `${require('./package.json').homepage || 'https://github.com/'}`.replace(/\/?$/, '/');
 const ytBypass = new Map(); // webContents id → the video (or playlist) the user chose to watch on YouTube itself
 function playerRedirect(d) {
-  if (!store.ytPlayer || d.resourceType !== 'mainFrame' || d.method !== 'GET' || !electronNet.isOnline()) return null;
+  if (!S.store.ytPlayer || d.resourceType !== 'mainFrame' || d.method !== 'GET' || !electronNet.isOnline()) return null;
   const x = ytTarget(d.url);
   return x && ytBypass.get(d.webContentsId) !== ytKey(x) ? playerUrl(x) : null;
 }
 // Every session's request hooks, the same functions whatever order they're set in (a session has one of each): the
 // player's redirect first, then Guard's engine when it's loaded.
-const onBeforeRequest = (d, cb) => { const to = playerRedirect(d); if (to) cb({ redirectURL: to }); else if (shields) shields.onBeforeRequest(d, cb); else cb({}); };
+const onBeforeRequest = (d, cb) => { const to = playerRedirect(d); if (to) cb({ redirectURL: to }); else if (S.shields) S.shields.onBeforeRequest(d, cb); else cb({}); };
 function hookRequests(s) {
   s.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, onBeforeRequest);
   s.webRequest.onBeforeSendHeaders({ urls: ['<all_urls>'] }, onBeforeSendHeaders);
@@ -3565,8 +3548,8 @@ const RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 function playerSet(u) {
   if (u.searchParams.get('k') !== PLAYER_KEY) return new Response('Forbidden', { status: 403 });
   const yt = u.searchParams.get('yt'), rate = +u.searchParams.get('rate');
-  if (yt) { store.ytPlayer = yt === 'ask' ? 'ask' : yt === 'on'; buildMenu(); }
-  if (RATES.includes(rate)) store.ytRate = rate;
+  if (yt) { S.store.ytPlayer = yt === 'ask' ? 'ask' : yt === 'on'; buildMenu(); }
+  if (RATES.includes(rate)) S.store.ytRate = rate;
   saveStore();
   const to = u.searchParams.get('to') || '';
   return /^bastion:\/\/player\/|^https:\/\/www\.youtube\.com\//.test(to) ? new Response(null, { status: 302, headers: { Location: to } }) : new Response(null, { status: 204 });
@@ -3596,7 +3579,7 @@ h1{margin:16px 0 4px;font-size:20px;font-weight:500;line-height:1.3}p{margin:0;c
 a,button,select,label{color:#f1f1f1;font:inherit}a:focus-visible,button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #f1f1f1;outline-offset:2px}
 select{background:#272727;border:1px solid #3f3f3f;border-radius:8px;padding:4px 8px}`;
     const set = (q, to) => `bastion://player/set?k=${PLAYER_KEY}&${q}${to ? `&to=${encodeURIComponent(to)}` : ''}`;
-    if (store.ytPlayer === 'ask' && !u.searchParams.has('play')) { // View › YouTube Videos › Ask Each Time
+    if (S.store.ytPlayer === 'ask' && !u.searchParams.has('play')) { // View › YouTube Videos › Ask Each Time
       const here = new URL(req.url); here.searchParams.set('play', '1');
       return new Response(`<!DOCTYPE html><meta charset="utf-8"><title>${esc(title)}</title><style>${style}
 main{max-width:640px;margin:0 auto;padding:48px 24px}.thumb{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:12px;background:#181818;display:block}
@@ -3615,7 +3598,7 @@ main{max-width:640px;margin:0 auto;padding:48px 24px}.thumb{width:100%;aspect-ra
     // The chat is framed only for the site named as referrer (embed_domain), the homepage the player names.
     const chat = info.live && x.id ? `<iframe class="chat" src="https://www.youtube.com/live_chat?v=${x.id}&embed_domain=${new URL(PLAYER_REFERRER).hostname}&dark_theme=1" title="Live chat"></iframe>` : '';
     // Speed: the page's own control, remembered for every video (YouTube's player forgets it on the next one).
-    const speed = info.live ? '' : `<label>Speed <select id="rate">${RATES.map((r) => `<option value="${r}"${r === store.ytRate ? ' selected' : ''}>${r === 1 ? 'Normal' : `${r}×`}</option>`).join('')}</select></label>`;
+    const speed = info.live ? '' : `<label>Speed <select id="rate">${RATES.map((r) => `<option value="${r}"${r === S.store.ytRate ? ' selected' : ''}>${r === 1 ? 'Normal' : `${r}×`}</option>`).join('')}</select></label>`;
     const script = info.live ? '' : `<script nonce="${nonce}">
 const frame = document.querySelector('.frame iframe'), sel = document.getElementById('rate');
 const send = (func, args) => frame.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args }), 'https://www.youtube-nocookie.com');
@@ -3662,7 +3645,7 @@ function watchPlayer(tab) {
   wc.on('did-navigate', (_, url) => { if (ytBypass.has(wc.id) && /^https?:/.test(url) && ytKey(ytTarget(url)) !== ytBypass.get(wc.id)) ytBypass.delete(wc.id); });
   wc.on('did-navigate-in-page', (_, url, isMainFrame) => {
     const x = isMainFrame && ytTarget(url);
-    if (!x || !store.ytPlayer || ytBypass.get(wc.id) === ytKey(x) || !electronNet.isOnline()) return;
+    if (!x || !S.store.ytPlayer || ytBypass.get(wc.id) === ytKey(x) || !electronNet.isOnline()) return;
     wc.executeJavaScript(`location.replace(${JSON.stringify(url)})`).catch(() => {}); // a real load, which the redirect catches
   });
   wc.once('destroyed', () => ytBypass.delete(wc.id));
@@ -3700,14 +3683,14 @@ async function checkForUpdates(asked) {
     if (asked) dialog.showMessageBox({ type: 'info', message: 'Bastion is up to date.', detail: `You have version ${app.getVersion()}, the latest.` });
     return;
   }
-  if (!asked && store.updateSkipped === version) return; // told once already
+  if (!asked && S.store.updateSkipped === version) return; // told once already
   const self = canSelfInstall(release);
   const buttons = self ? ['Install and Restart', 'Open Release Page', 'Later'] : ['Open Release Page', 'Later'];
   const { response } = await dialog.showMessageBox({ type: 'info', message: `Bastion ${version} is available.`, detail: `You have version ${app.getVersion()}.`,
     buttons, defaultId: 0, cancelId: buttons.length - 1 });
   if (buttons[response] === 'Install and Restart') installUpdate(release, version);
   else if (buttons[response] === 'Open Release Page' && /^https:\/\/github\.com\//.test(release.html_url || '')) { const w = frontWindow(); if (w) createTab(w, release.html_url); else shell.openExternal(release.html_url); }
-  else { store.updateSkipped = version; saveStore(); }
+  else { S.store.updateSkipped = version; saveStore(); }
 }
 // Install and Restart: see update.js. Only for the packaged app, with the release key inside it, in a folder Bastion may
 // write to (Applications is, for an admin user); otherwise the release page.
@@ -3749,7 +3732,7 @@ async function installUpdate(release, version) {
     dialog.showMessageBox({ type: 'warning', message: "Bastion couldn't install the update.", detail: e.message });
   }
 }
-const autoUpdateCheck = () => { if (store.updateChecks && PROFILE === 'default') checkForUpdates(false); };
+const autoUpdateCheck = () => { if (S.store.updateChecks && PROFILE === 'default') checkForUpdates(false); };
 
 app.on('second-instance', () => app.whenReady().then(() => openProfile(PROFILE, focusedW())));
 app.on('did-become-active', () => { if (app.isReady()) buildMenu(); }); // another profile may have added or renamed one
@@ -3763,32 +3746,31 @@ async function showActiveModeMenu(w) {
 
 // ---------- Settings window (⌘,) ----------
 // One place for the app-wide settings that also sit in menus and the Guard panel's "All sites". A change applies at once.
-let settingsWin = null;
 const settingsState = () => ({
-  isDefault: app.isDefaultProtocolClient('https'), canUpdate: !!UPDATE_REPO, updateChecks: store.updateChecks,
-  verticalTabs: store.verticalTabs, showBar: store.showBar, ytPlayer: store.ytPlayer, shields: { ...SHIELD_DEFAULTS, ...store.shieldDefaults },
+  isDefault: app.isDefaultProtocolClient('https'), canUpdate: !!UPDATE_REPO, updateChecks: S.store.updateChecks,
+  verticalTabs: S.store.verticalTabs, showBar: S.store.showBar, ytPlayer: S.store.ytPlayer, shields: { ...SHIELD_DEFAULTS, ...S.store.shieldDefaults },
 });
-const sendSettings = () => { if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send('edit', settingsState()); };
+const sendSettings = () => { if (S.settingsWin && !S.settingsWin.isDestroyed()) S.settingsWin.webContents.send('edit', settingsState()); };
 function showSettings() {
-  if (settingsWin && !settingsWin.isDestroyed()) return settingsWin.show();
-  settingsWin = new BrowserWindow({ width: 560, height: 640, minWidth: 460, minHeight: 360, title: 'Settings', show: false, fullscreenable: false,
+  if (S.settingsWin && !S.settingsWin.isDestroyed()) return S.settingsWin.show();
+  S.settingsWin = new BrowserWindow({ width: 560, height: 640, minWidth: 460, minHeight: 360, title: 'Settings', show: false, fullscreenable: false,
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1d20' : '#f2f2f4',
     webPreferences: { preload: path.join(__dirname, 'ui', 'preload.js'), sandbox: true, contextIsolation: true } });
-  settingsWin.setMenuBarVisibility(false);
-  settingsWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  settingsWin.webContents.on('will-navigate', (e) => e.preventDefault()); // it only ever shows settings.html
-  settingsWin.loadFile(path.join(__dirname, 'ui', 'settings.html'));
-  settingsWin.webContents.once('did-finish-load', () => { sendSettings(); settingsWin.show(); });
-  settingsWin.on('focus', sendSettings); // a menu may have changed something meanwhile
-  settingsWin.on('closed', () => { settingsWin = null; });
+  S.settingsWin.setMenuBarVisibility(false);
+  S.settingsWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  S.settingsWin.webContents.on('will-navigate', (e) => e.preventDefault()); // it only ever shows settings.html
+  S.settingsWin.loadFile(path.join(__dirname, 'ui', 'settings.html'));
+  S.settingsWin.webContents.once('did-finish-load', () => { sendSettings(); S.settingsWin.show(); });
+  S.settingsWin.on('focus', sendSettings); // a menu may have changed something meanwhile
+  S.settingsWin.on('closed', () => { S.settingsWin = null; });
 }
 const YT_VALUES = [true, 'ask', false];
 const settingsCommands = {
   set: ({ key, value } = {}) => {
-    if (key === 'updateChecks' && typeof value === 'boolean') { store.updateChecks = value; saveStore(); }
-    else if (key === 'showBar' && typeof value === 'boolean') { if (value !== store.showBar) commands.toggleBar(); }
-    else if (key === 'verticalTabs' && typeof value === 'boolean') { if (value !== store.verticalTabs) commands.toggleVerticalTabs(); }
-    else if (key === 'ytPlayer' && YT_VALUES.includes(value)) { store.ytPlayer = value; saveStore(); }
+    if (key === 'updateChecks' && typeof value === 'boolean') { S.store.updateChecks = value; saveStore(); }
+    else if (key === 'showBar' && typeof value === 'boolean') { if (value !== S.store.showBar) commands.toggleBar(); }
+    else if (key === 'verticalTabs' && typeof value === 'boolean') { if (value !== S.store.verticalTabs) commands.toggleVerticalTabs(); }
+    else if (key === 'ytPlayer' && YT_VALUES.includes(value)) { S.store.ytPlayer = value; saveStore(); }
     else return;
     buildMenu(); // its checkboxes show these too
     sendSettings();
@@ -3796,7 +3778,7 @@ const settingsCommands = {
   setShield: ({ key, value } = {}) => {
     if (!(key in SHIELD_DEFAULTS) || typeof value !== typeof SHIELD_DEFAULTS[key]) return;
     if ({ ads: ['aggressive', 'standard', 'allow'], cookies: ['cross', 'all', 'allow'] }[key]?.includes(value) === false) return;
-    store.shieldDefaults = { ...store.shieldDefaults, [key]: value };
+    S.store.shieldDefaults = { ...S.store.shieldDefaults, [key]: value };
     saveStore();
     sendState(); // the Guard panel shows the defaults
     sendSettings();
@@ -3833,8 +3815,8 @@ async function importBrowserData(w) {
   }
   const b = I.mergeTree(bmState(), tree, `Imported from ${name}`);
   if (b.added) applyBookmarks(b.state);
-  const h = I.mergeHistory(history, imported, HISTORY_LIMIT);
-  if (h.added) { history = h.history; saveHistory(); sendLists(); }
+  const h = I.mergeHistory(S.history, imported, HISTORY_LIMIT);
+  if (h.added) { S.history = h.history; saveHistory(); sendLists(); }
   const n = (k, one, many) => `${k.toLocaleString()} ${k === 1 ? one : many}`;
   dialog.showMessageBox(parent, { type: 'info', message: `Imported ${n(b.added, 'bookmark', 'bookmarks')} and ${n(h.added, 'history entry', 'history entries')} from ${name}.`,
     detail: [b.added && `The bookmarks are in the "Imported from ${name}" folder.`, b.skipped && `${n(b.skipped, 'bookmark was', 'bookmarks were')} already saved.`].filter(Boolean).join(' ') });
@@ -3859,8 +3841,8 @@ async function importPasswords(w) {
   for (const l of logins) {
     const origin = originOf(l.url);
     if (!origin) continue;
-    if (passwords.some((p) => p.origin === origin && p.username === l.username)) { kept++; continue; }
-    passwords.push({ id: newId(), origin, username: l.username.slice(0, 500), enc: seal(l.password.slice(0, 1000)), created: now, used: 0 });
+    if (S.passwords.some((p) => p.origin === origin && p.username === l.username)) { kept++; continue; }
+    S.passwords.push({ id: newId(), origin, username: l.username.slice(0, 500), enc: seal(l.password.slice(0, 1000)), created: now, used: 0 });
     added++;
   }
   if (added) { savePasswords(); sendLists(); sendState(); }
@@ -3876,17 +3858,17 @@ app.userAgentFallback = app.userAgentFallback.replace(/ (Electron|bastion-browse
 
 app.whenReady().then(async () => {
   loadStore();
-  bookmarks = readJson('bookmarks.json');
-  folders = B.migrateFolders(readJson('folders.json'));
-  history = readJson('history.json');
-  closedTabs = readJson('closed-tabs.json');
-  closedWindows = readJson('closed-windows.json');
-  favicons = { ...readJson('favicons.json') };
-  ses = session.fromPartition('persist:browsing');
-  watchDownloads(ses);
-  servePlayer(ses);
-  watchPasswords(ses);
-  passwords = readJson('passwords.json');
+  S.bookmarks = readJson('bookmarks.json');
+  S.folders = B.migrateFolders(readJson('folders.json'));
+  S.history = readJson('history.json');
+  S.closedTabs = readJson('closed-tabs.json');
+  S.closedWindows = readJson('closed-windows.json');
+  S.favicons = { ...readJson('favicons.json') };
+  S.ses = session.fromPartition('persist:browsing');
+  watchDownloads(S.ses);
+  servePlayer(S.ses);
+  watchPasswords(S.ses);
+  S.passwords = readJson('passwords.json');
   loadAutofill();
   setTimeout(autoUpdateCheck, 10e3); // after the windows are back
   setInterval(autoUpdateCheck, 864e5);
@@ -3897,17 +3879,17 @@ app.whenReady().then(async () => {
   const lastSession = readJson('session.json');
   // Older versions saved one window as { active, tabs }.
   const saved = Array.isArray(lastSession.windows) ? lastSession.windows : Array.isArray(lastSession.tabs) ? [lastSession] : [];
-  pruneArchives(lastSession, closedTabs, closedWindows);
+  pruneArchives(lastSession, S.closedTabs, S.closedWindows);
   const opened = saved.filter((s) => s?.tabs?.some(Boolean)).map((s) => createWindow(s));
   const urls = process.argv.filter((a) => /^https?:\/\//.test(a));
-  const opens = pendingOpens;
-  pendingOpens = null;
+  const opens = S.pendingOpens;
+  S.pendingOpens = null;
   if (!opened.length) createWindow({ tabs: [] }, urls.length + opens.length > 0);
   for (const u of urls) createTab([...windows][0], u);
   for (const open of opens) open();
 });
 
 // Save all windows before they start closing, so quitting brings every window back.
-app.on('before-quit', () => { saveSession(); quitting = true; saveStore(); saveHistory(); for (const d of downloads) d.item?.cancel(); }); // a cancelled download's partial file is deleted
+app.on('before-quit', () => { saveSession(); S.quitting = true; saveStore(); saveHistory(); for (const d of S.downloads) d.item?.cancel(); }); // a cancelled download's partial file is deleted
 app.on('window-all-closed', () => app.quit());
 app.on('will-quit', stopTor);
