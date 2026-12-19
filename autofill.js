@@ -7,6 +7,7 @@ const { related } = require('./logins');
 const S = require('./state');
 const Files = require('./files');
 const Win = require('./windows');
+const Data = require('./data');
 const Private = require('./private');
 const Main = require('./main');
 
@@ -188,7 +189,7 @@ function offerLogin(tab, origin, username, password, id) {
     if (cur) Object.assign(cur, { enc, used: now });
     else S.passwords.push({ id: newId(), origin, username, enc, created: now, used: now });
     savePasswords();
-    Main.sendLists();
+    Data.sendLists();
     Main.sendState();
   }, same ? 'Update' : 'Save', 15_000);
 }
@@ -231,7 +232,7 @@ ipcMain.on('af-submit', (e, got) => {
     if (address) S.addresses.push({ id: newId(), data: address, created: now, used: now });
     if (card) S.cards.push({ id: newId(), data: card, created: now, used: now });
     saveAutofill();
-    Main.sendLists();
+    Data.sendLists();
     Main.sendState();
   }, 'Save', 15_000);
 });
@@ -394,7 +395,7 @@ function saveEntry(w, x) {
     saveAutofill();
   } else return;
   reply({ ok: true });
-  Main.sendLists();
+  Data.sendLists();
   Main.sendState();
 }
 
