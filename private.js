@@ -66,8 +66,8 @@ function watchFullscreen(s) {
     const t = permission === 'fullscreen' && Win.tabOf(wc.id);
     if (t) {
       if (process.platform === 'darwin' && !t.w.win.isFullScreen() && !t.w.htmlFull) { t.w.videoCover = true; t.w.win.setFullScreenable(false); }
-      Main.startHtmlFull(t.w, wc.id);
-      setTimeout(() => { if (t.w.htmlFull === wc.id && !t.w.htmlEntered) Main.endHtmlFull(t.w); }, 2000); // asked but never went fullscreen
+      Tabs.startHtmlFull(t.w, wc.id);
+      setTimeout(() => { if (t.w.htmlFull === wc.id && !t.w.htmlEntered) Tabs.endHtmlFull(t.w); }, 2000); // asked but never went fullscreen
     }
     if (SITE_ALLOW.has(permission)) return cb(true);
     if (!SITE_ASK[permission]) return cb(false);

@@ -1,5 +1,5 @@
 // Tabs: creating and restoring tabs, saving the session, popups, find in page, and pinned tab order.
-const { BrowserWindow, WebContentsView } = require('electron');
+const { BrowserWindow, WebContentsView, screen } = require('electron');
 const { errorText, renderError } = require('./errorpage');
 const S = require('./state');
 const Files = require('./files');
@@ -78,8 +78,8 @@ function placeFind(w) {
   w.findView.setBounds({ x: Math.max(8, width - FIND_W - 8), y: Win.uiTop() + 6, width: FIND_W, height: FIND_H });
 }
 function showFind(w, step) {
-  if (!Win.live(w) || !Main.active(w)) return;
-  if (step && w.findView.getVisible() && w.lastFind) return Main.active(w).findInPage(w.lastFind, { forward: step > 0, findNext: false });
+  if (!Win.live(w) || !active(w)) return;
+  if (step && w.findView.getVisible() && w.lastFind) return active(w).findInPage(w.lastFind, { forward: step > 0, findNext: false });
   Main.hideOverlays(w);
   placeFind(w);
   w.findView.webContents.send('edit', { text: w.lastFind || '' });
@@ -88,9 +88,9 @@ function showFind(w, step) {
 }
 function closeFind(w) {
   if (!Win.live(w) || !w.findView?.getVisible()) return;
-  Main.active(w)?.stopFindInPage('keepSelection');
+  active(w)?.stopFindInPage('keepSelection');
   Main.hideView(w, w.findView);
-  Main.active(w)?.focus();
+  active(w)?.focus();
 }
 function createTab(w, url, restore, lazy) {
   // nodeIntegrationInSubFrames only runs the session's preloads (autofill, cosmetic filtering) in iframes too; sandboxed, they get no Node.
@@ -133,9 +133,9 @@ function createTab(w, url, restore, lazy) {
   // (from the permission request: see watchFullscreen) until it leaves.
   wc.on('enter-html-full-screen', () => {
     const x = tab.w;
-    Main.startHtmlFull(x, wc.id);
+    startHtmlFull(x, wc.id);
     x.htmlEntered = true;
-    if (x.videoCover && !x.coverBounds) Main.coverScreen(x);
+    if (x.videoCover && !x.coverBounds) coverScreen(x);
     wc.focus(); // keep keys (space to pause) going to the page
   });
   // The tabs and toolbar come back once the window has left fullscreen, not over the black mid-animation.
@@ -143,7 +143,7 @@ function createTab(w, url, restore, lazy) {
   wc.on('leave-html-full-screen', () => {
     const x = tab.w;
     if (x.htmlFull !== wc.id || x.htmlExit) return;
-    x.htmlExit = setTimeout(() => Main.endHtmlFull(x), x.win.isFullScreen() && !x.videoCover ? 1000 : 0);
+    x.htmlExit = setTimeout(() => endHtmlFull(x), x.win.isFullScreen() && !x.videoCover ? 1000 : 0);
     wc.focus();
   });
   wc.on('context-menu', (_, p) => {
@@ -213,7 +213,7 @@ function createTab(w, url, restore, lazy) {
   }
   if (restore) restoreInto(wc, restore);
   else if (url) wc.loadURL(url); else wc.loadFile(Win.NEWTAB, { query: Data.newTabQuery(w) });
-  Main.activate(wc.id);
+  activate(wc.id);
   return wc.id;
 }
 
@@ -249,7 +249,153 @@ function sortPinned(w) {
   for (const g of [...w.groups.keys()]) if (!seen.has(g)) w.groups.delete(g);
 }
 
+// Pinning puts the tab at the end of the pinned group; unpinning puts it first after that group.
+function togglePin(id) {
+  const t = Win.tabOf(id);
+  if (!t) return;
+  const { tabs } = t.w;
+  tabs.delete(id);
+  t.pinned = !t.pinned;
+  tabs.set(id, t);
+  const all = [...tabs];
+  all.splice([...tabs.values()].filter((x) => x.pinned && x !== t).length, 0, all.pop());
+  tabs.clear();
+  for (const [k, v] of all) tabs.set(k, v);
+  sortPinned(t.w); // a pinned tab leaves its group
+  Main.sendState(t.w);
+}
+
+// Tabs not looked at for this long are unloaded to free memory, and reload when clicked (like restored tabs).
+const UNLOAD_AFTER_MS = Number(process.env.BASTION_UNLOAD_MS) || 30 * 60 * 1000; // env var only to test quickly
+const canUnload = (id) => { const t = Win.tabOf(id); return !!t && !t.later && id !== t.w.activeId && !Win.isNewTab(t.view.webContents.getURL()); };
+function unloadTab(id, manual) {
+  const t = Win.tabOf(id);
+  if (!canUnload(id)) return;
+  const { w } = t;
+  const wc = t.view.webContents;
+  if (!manual && (wc.isCurrentlyAudible() || wc.isLoading())) return; // keep music/video playing
+  const s = navState(t);
+  if (!s.entries.length) return;
+  const pos = [...w.tabs.keys()].indexOf(id);
+  const title = wc.getTitle();
+  w.win.contentView.removeChildView(t.view);
+  wc.close(); // ends its renderer process if no other tab shares it
+  w.tabs.delete(id);
+  const fresh = w.tabs.get(createTab(w, null, { ...s, pinned: t.pinned, group: t.group }, true));
+  fresh.favicon = t.favicon || fresh.favicon;
+  fresh.view.webContents.setAudioMuted(wc.isAudioMuted()); // stays muted after it reloads
+  if (title && s.entries[s.index]) s.entries[s.index].title = title; // show the latest title
+  moveNewestTabTo(w, pos);
+  Main.sendState(w);
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, t] of Win.allTabs()) if (id !== t.w.activeId && now - t.lastActive > UNLOAD_AFTER_MS) unloadTab(id);
+}, Math.min(60 * 1000, UNLOAD_AFTER_MS));
+
+function activate(id) {
+  const t = Win.tabOf(id);
+  if (!t) return;
+  const { w } = t;
+  const prev = w.tabs.get(w.activeId);
+  if (prev) prev.lastActive = Date.now();
+  if (prev !== t) closeFind(w); // the find bar searches one tab
+  if (t.crashed) { t.crashed = false; t.view.webContents.reload(); } // crashed while in the background: reload on return
+  w.activeId = id;
+  if (t.group && w.groups.get(t.group)?.collapsed) w.groups.get(t.group).collapsed = false; // a tab shows: its group opens
+  if (t.later) { restoreInto(t.view.webContents, t.later); t.later = null; }
+  t.lastActive = Date.now();
+  if (w.editView) Main.hideOverlays(w);
+  for (const [tid, x] of w.tabs) x.view.setVisible(tid === id);
+  layout(w);
+  Main.showReader(w);
+  Main.sendState(w);
+}
+
+function closeTab(id) {
+  const tab = Win.tabOf(id);
+  if (!tab) return;
+  const { w } = tab;
+  const ids = [...w.tabs.keys()];
+  const idx = ids.indexOf(id);
+  const s = navState(tab);
+  if (s.entries.length && !Win.isNewTab(s.entries[s.index]?.url || '')) {
+    const list = Private.isPrivate(w) ? w.closed : S.closedTabs; // a private window keeps its own, in memory only
+    list.push({ ...s, pos: idx, pinned: !!tab.pinned });
+    if (list.length > 25) list.shift();
+    if (!Private.isPrivate(w)) Data.saveClosedTabs();
+  }
+  w.win.contentView.removeChildView(tab.view);
+  tab.view.webContents.close();
+  w.tabs.delete(id);
+  sortPinned(w); // drops its group if it was the last tab in it
+  if (!w.tabs.size) return w.win.close();
+  if (id === w.activeId) activate(ids[idx + 1] ?? ids[idx - 1]);
+  else Main.sendState(w);
+}
+
+// A video's fullscreen on macOS: the window, kept out of macOS fullscreen (see watchFullscreen), is stretched over the
+// whole screen above the menu bar and Dock at once. macOS's own fullscreen shows black for half a second each way while it
+// animates, and simple fullscreen stops mouse moves reaching the page (a hidden video cursor stays hidden until a click).
+function coverScreen(w) {
+  w.coverBounds = w.win.getBounds();
+  w.win.setWindowButtonVisibility(false);
+  w.win.setAlwaysOnTop(true, 'screen-saver');
+  w.win.setBounds(screen.getDisplayMatching(w.coverBounds).bounds);
+}
+function uncoverScreen(w) {
+  w.videoCover = false;
+  if (w.coverBounds) {
+    w.win.setAlwaysOnTop(false);
+    w.win.setBounds(w.coverBounds);
+    w.win.setWindowButtonVisibility(true);
+    w.coverBounds = null;
+  }
+  w.win.setFullScreenable(true);
+}
+
+// Black behind the page, so the light window colour doesn't show while macOS animates.
+function startHtmlFull(w, id) {
+  if (w.htmlFull === id) return;
+  w.htmlFull = id;
+  w.win.setBackgroundColor('#000');
+  Main.hideOverlays(w);
+  layout(w);
+}
+function endHtmlFull(w) {
+  clearTimeout(w.htmlExit);
+  w.htmlExit = null;
+  w.htmlFull = null;
+  w.htmlEntered = false;
+  if (!Win.live(w)) return;
+  if (w.videoCover) uncoverScreen(w);
+  w.win.setBackgroundColor(Main.windowColor(w.kind));
+  layout(w);
+}
+
+function layout(w) {
+  const tab = w.tabs.get(w.activeId);
+  if (!tab || !Win.live(w)) return;
+  const [width, h] = w.win.getContentSize();
+  if (w.htmlFull === w.activeId) return tab.view.setBounds({ x: 0, y: 0, width, height: h });
+  const top = Win.uiTop() + (S.store.showBar ? Win.BAR_HEIGHT : 0);
+  const left = Win.sideWidth();
+  tab.view.setBounds({ x: left, y: top, width: Math.max(0, width - left - (w.panel ? Win.PANEL_WIDTH : 0)), height: h - top });
+  if (w.readerView) w.readerView.setBounds(tab.view.getBounds());
+}
+
+const active = (w) => w?.tabs.get(w.activeId)?.view.webContents;
+
+function toUrl(input) {
+  const s = input.trim();
+  if (/^[a-z][\w+.-]*:\/\//i.test(s) || /^(about|data):/i.test(s)) return s;
+  if (/^localhost(:\d+)?(\/|$)/.test(s)) return 'http://' + s;
+  if (!/\s/.test(s) && /^[^/]+\.[a-z]{2,}(:\d+)?(\/.*)?$/i.test(s)) return 'https://' + s;
+  return Win.SEARCH + encodeURIComponent(s);
+}
+
 Object.assign(module.exports, {
   saveSessionSoon, saveSession, snapshot, closePopupsOf, placeFind, showFind, closeFind, createTab, navState,
-  restoreInto, moveNewestTabTo, sortPinned
+  restoreInto, moveNewestTabTo, sortPinned, togglePin, canUnload, unloadTab, activate, closeTab, startHtmlFull,
+  endHtmlFull, layout, active, toUrl
 });
