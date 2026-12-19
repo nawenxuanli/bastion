@@ -29,7 +29,7 @@ function setWallpaper(wp) {
   Main.buildMenu(); // the View menu's radio items
   const param = JSON.stringify(wallpaperParam());
   for (const w of Win.windows) if (w.kind === 'normal') for (const t of w.tabs.values()) {
-    if (Main.isNewTab(t.view.webContents.getURL())) t.view.webContents.executeJavaScript(`setWallpaper(${param})`).catch(() => {});
+    if (Win.isNewTab(t.view.webContents.getURL())) t.view.webContents.executeJavaScript(`setWallpaper(${param})`).catch(() => {});
   }
 }
 // Copy a picked image into the profile (so it survives the original moving), replacing the previous one.

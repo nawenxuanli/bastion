@@ -3,6 +3,7 @@ const { net: electronNet } = require('electron');
 const { ytTarget, playerUrl, ytKey } = require('./youtube');
 const S = require('./state');
 const Files = require('./files');
+const Guard = require('./guard');
 const Main = require('./main');
 
 // Like DuckDuckGo's Duck Player: a YouTube video, Short or playlist opens in a page of Bastion's own,
@@ -23,7 +24,7 @@ function playerRedirect(d) {
 const onBeforeRequest = (d, cb) => { const to = playerRedirect(d); if (to) cb({ redirectURL: to }); else if (S.shields) S.shields.onBeforeRequest(d, cb); else cb({}); };
 function hookRequests(s) {
   s.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, onBeforeRequest);
-  s.webRequest.onBeforeSendHeaders({ urls: ['<all_urls>'] }, Main.onBeforeSendHeaders);
+  s.webRequest.onBeforeSendHeaders({ urls: ['<all_urls>'] }, Guard.onBeforeSendHeaders);
 }
 // Title, channel and whether it's live now, without cookies; kept for the run.
 const ytInfos = new Map();
