@@ -8,6 +8,7 @@ const S = require('./state');
 const Files = require('./files');
 const Win = require('./windows');
 const Data = require('./data');
+const Tabs = require('./tabs');
 const Private = require('./private');
 const Main = require('./main');
 
@@ -238,7 +239,7 @@ ipcMain.on('af-submit', (e, got) => {
 });
 // Into the page, or into `frame` (an embedded sign-in form), only if it's still on the login's site or a related one.
 function fillLogin(w, p, frame) {
-  frame = frame || Main.active(w)?.mainFrame;
+  frame = frame || Tabs.active(w)?.mainFrame;
   if (!alive(frame)) return;
   const o = originOf(frame.url);
   if (!o || (o !== p.origin && !related(p.origin, o))) return; // moved on to another site
@@ -271,7 +272,7 @@ async function fillEntry(w, kind, e) {
 // The key button: fill a login (this site's, then related sites'), an address or a card, or open the panel.
 function showLoginsMenu(w, at) {
   if (!Win.live(w)) return;
-  const url = Main.active(w)?.getURL() || '';
+  const url = Tabs.active(w)?.getURL() || '';
   const tab = w.tabs.get(w.activeId);
   const byUse = (a, b) => b.used - a.used;
   const mine = loginsFor(url).sort(byUse);
@@ -306,7 +307,7 @@ const editEntry = (w, x) => { if (Win.live(w)) w.win.webContents.send('af-edit',
 function showLoginMenu(w, id) {
   const p = S.passwords.find((x) => x.id === id);
   if (!p || !Win.live(w)) return;
-  const o = originOf(Main.active(w)?.getURL() || '');
+  const o = originOf(Tabs.active(w)?.getURL() || '');
   const fits = (origin) => origin === p.origin || related(p.origin, origin);
   // The page itself, or a sign-in form embedded in it.
   const target = fits(o) ? undefined : embeddedLogins(w.tabs.get(w.activeId)).find((x) => fits(x.origin))?.frame;
