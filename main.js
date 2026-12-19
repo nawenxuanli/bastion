@@ -1,5 +1,6 @@
+// Bastion's main process: starts the app, loads the modules and wires app events.
 const { app, session, powerMonitor, protocol } = require('electron');
-// bastion://player/<id>: the YouTube player page (see "YouTube player"). Standard and secure, so it can embed YouTube.
+// bastion://player/<id>: the YouTube player page (see player.js). Standard and secure, so it can embed YouTube.
 protocol.registerSchemesAsPrivileged([{ scheme: 'bastion', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 require('./boot'); // first: picks the profile and sets the data folder before any other module reads it
 const { pathToFileURL } = require('url');
@@ -17,6 +18,9 @@ const Private = require('./private');
 const Player = require('./player');
 const Updater = require('./updater');
 const Archives = require('./archives');
+// These register IPC and app event handlers when loaded, though main.js calls nothing in them.
+require('./commands');
+require('./profiles');
 
 // Links and files from other apps (macOS sends these to the default browser), possibly before the first window exists.
 const openExternal = (url) => Win.whenWindows(() => Tabs.createTab(Win.frontWindow(), url));

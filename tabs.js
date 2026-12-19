@@ -1,4 +1,4 @@
-// Tabs: creating and restoring tabs, saving the session, popups, find in page, and pinned tab order.
+// Tabs: creating, restoring, switching and closing tabs, their right-click menu, the session, popups, find in page and unloading.
 const B = require('./bookmarks');
 const { BrowserWindow, Menu, WebContentsView, clipboard, screen } = require('electron');
 const { errorText, renderError } = require('./errorpage');
