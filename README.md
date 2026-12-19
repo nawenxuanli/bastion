@@ -155,6 +155,7 @@ Privacy Notice, Licenses). See `PRIVACY.md` for every request Bastion makes, and
 - `bookmarks.js`: bookmark and folder operations (test: `node bookmarks.test.js`)
 - `logins.js`: which sites a saved login may fill (test: `node logins.test.js`)
 - `importers.js`: reading other browsers' bookmarks, history and password exports (test: `node importers.test.js`)
+- `youtube.js`: which video a YouTube address plays (test: `node youtube.test.js`); `errorpage.js`: error page text (test: `node errorpage.test.js`)
 - `test/smoke.mjs`: end-to-end test of the real app (`npm run smoke`); `npm test` runs every unit test. GitHub runs both on each pull request (`.github/workflows/checks.yml`)
 - `update.js`: release signature check and app swap for Install and Restart (test: `node update.test.js`); `build/release.js` makes the signed release zip
 - `ui/`: browser chrome (`index.html`, `style.css`, `app.js`, `preload.js`), new-tab page and reading mode (`reader.html`, `reader.js`, `reader.css`)
