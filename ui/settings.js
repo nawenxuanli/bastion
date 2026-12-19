@@ -1,5 +1,5 @@
 const { cmd } = window.bastion;
-const $ = (id) => document.getElementById(id);
+const $ = (id) => document.getElementById(id) || {}; // welcome.html has only some of the controls
 const all = (sel) => [...document.querySelectorAll(sel)];
 const YT = { on: true, ask: 'ask', off: false };
 
@@ -24,4 +24,6 @@ $('make-default').onclick = () => cmd('makeDefault');
 $('check-now').onclick = () => cmd('checkForUpdates');
 $('import-data').onclick = () => cmd('importBrowserData');
 $('import-passwords').onclick = () => cmd('importPasswords');
+if ($('start').onclick !== undefined) $('start').onclick = () => window.close();
+if ($('more').onclick !== undefined) $('more').onclick = () => cmd('openSettings');
 document.onkeydown = (e) => { if (e.key === 'Escape') window.close(); };

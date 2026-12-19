@@ -1,0 +1,37 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'">
+  <title>Welcome to Bastion</title>
+  <link rel="stylesheet" href="settings.css">
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Welcome to Bastion</h1>
+      <p>Guard blocks trackers and ads on every site, and Bastion sends nothing about you anywhere: no account, no analytics. A few choices to start with.</p>
+    </header>
+
+    <h2 id="h-start">GET STARTED</h2>
+    <section aria-labelledby="h-start">
+      <div class="row"><span id="default-text">Default browser</span><button id="make-default" class="action" type="button">Make Default</button></div>
+      <div class="row"><span>Bring your bookmarks and history<small>From Chrome, Brave, Edge, Arc, Vivaldi, Firefox, or a bookmarks file (Safari)</small></span><button id="import-data" class="action" type="button">Import…</button></div>
+      <div class="row"><span>Bring your passwords<small>From the CSV file another browser exports</small></span><button id="import-passwords" class="action" type="button">Import…</button></div>
+    </section>
+
+    <h2 id="h-choices">YOUR CHOICES</h2>
+    <section aria-labelledby="h-choices">
+      <label class="row"><span>Trackers &amp; ads<small>Block cross-site lets a few sites' own ads and widgets work</small></span>
+        <select data-shield="ads"><option value="aggressive">Block aggressively</option><option value="standard">Block cross-site</option><option value="allow">Allow all</option></select></label>
+      <label class="row"><span>Open YouTube videos in<small>Bastion Player plays them without ads or tracking</small></span>
+        <select id="yt"><option value="on">Bastion Player</option><option value="ask">Ask each time</option><option value="off">YouTube</option></select></label>
+      <div class="row" id="updates-row"><span id="l-updates">Check for updates automatically<small>Asks GitHub once a day; installs only when you say so</small></span><button class="switch" role="switch" data-set="updateChecks" aria-labelledby="l-updates"><span></span></button></div>
+    </section>
+    <p class="note">Change these any time in Settings (⌘,). Help › Welcome to Bastion shows this window again.</p>
+
+    <div class="buttons"><button id="more" class="action" type="button">All Settings…</button><button id="start" class="primary" type="button">Start Browsing</button></div>
+  </main>
+  <script src="settings.js"></script>
+</body>
+</html>

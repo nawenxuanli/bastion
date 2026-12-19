@@ -16,18 +16,26 @@ const settingsState = () => ({
   verticalTabs: S.store.verticalTabs, showBar: S.store.showBar, ytPlayer: S.store.ytPlayer, shields: { ...Guard.SHIELD_DEFAULTS, ...S.store.shieldDefaults },
 });
 const sendSettings = () => { if (S.settingsWin && !S.settingsWin.isDestroyed()) S.settingsWin.webContents.send('edit', settingsState()); };
-function showSettings() {
-  if (S.settingsWin && !S.settingsWin.isDestroyed()) return S.settingsWin.show();
-  S.settingsWin = new BrowserWindow({ width: 560, height: 640, minWidth: 460, minHeight: 360, title: 'Settings', show: false, fullscreenable: false,
+// page: 'settings', or 'welcome' (the first-run window: the same commands, fewer choices). Both use this one window.
+let page = null;
+function showSettings(want = 'settings') {
+  const title = want === 'welcome' ? 'Welcome to Bastion' : 'Settings';
+  if (S.settingsWin && !S.settingsWin.isDestroyed()) {
+    if (page !== want) { page = want; S.settingsWin.setTitle(title); S.settingsWin.loadFile(path.join(__dirname, 'ui', `${page}.html`)); }
+    return S.settingsWin.show();
+  }
+  page = want;
+  S.settingsWin = new BrowserWindow({ width: 560, height: 640, minWidth: 460, minHeight: 360, title, show: false, fullscreenable: false,
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1d20' : '#f2f2f4',
     webPreferences: { preload: path.join(__dirname, 'ui', 'preload.js'), sandbox: true, contextIsolation: true } });
   S.settingsWin.setMenuBarVisibility(false);
   S.settingsWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  S.settingsWin.webContents.on('will-navigate', (e) => e.preventDefault()); // it only ever shows settings.html
-  S.settingsWin.loadFile(path.join(__dirname, 'ui', 'settings.html'));
-  S.settingsWin.webContents.once('did-finish-load', () => { sendSettings(); S.settingsWin.show(); });
+  S.settingsWin.webContents.on('will-navigate', (e) => e.preventDefault()); // it only ever shows settings.html or welcome.html
+  S.settingsWin.on('page-title-updated', (e) => e.preventDefault()); // keep the title set above
+  S.settingsWin.loadFile(path.join(__dirname, 'ui', `${page}.html`));
+  S.settingsWin.webContents.on('did-finish-load', () => { sendSettings(); S.settingsWin.show(); });
   S.settingsWin.on('focus', sendSettings); // a menu may have changed something meanwhile
-  S.settingsWin.on('closed', () => { S.settingsWin = null; });
+  S.settingsWin.on('closed', () => { S.settingsWin = null; page = null; });
 }
 const YT_VALUES = [true, 'ask', false];
 const settingsCommands = {
@@ -50,6 +58,7 @@ const settingsCommands = {
   },
   makeDefault: () => { app.setAsDefaultProtocolClient('http'); app.setAsDefaultProtocolClient('https'); setTimeout(() => { Menus.buildMenu(); sendSettings(); }, 1500); }, // macOS asks first
   checkForUpdates: () => Updater.checkForUpdates(true),
+  openSettings: () => showSettings('settings'),
   importBrowserData: () => Import.importBrowserData(Win.frontWindow()),
   importPasswords: () => Import.importPasswords(Win.frontWindow()),
 };
