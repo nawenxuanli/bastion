@@ -5,6 +5,7 @@ const fs = require('fs');
 const { spawn } = require('child_process');
 const Boot = require('./boot');
 const Files = require('./files');
+const Win = require('./windows');
 const Main = require('./main');
 
 const PROFILE_COLORS = { Orange: '#e0561a', Blue: '#3b7ddd', Green: '#2e9e6a', Purple: '#8a5cd8', Pink: '#d64f8c', Teal: '#1f9aa5', Yellow: '#b8900f', Grey: '#6f7179' };
@@ -44,7 +45,7 @@ function profileRunning(id) {
 }
 function deleteProfile(id, w) {
   const p = profiles().find((x) => x.id === id);
-  if (!p || id === 'default' || id === Boot.PROFILE || !Main.live(w)) return;
+  if (!p || id === 'default' || id === Boot.PROFILE || !Win.live(w)) return;
   if (profileRunning(id)) return dialog.showMessageBox(w.win, { message: `${p.name} is open`, detail: 'Close its windows, then delete it.' });
   if (!Main.ask(w, `Delete ${p.name}?`, 'Its history, bookmarks, passwords, cookies and settings are removed from this Mac. This can’t be undone.', 'Delete')) return;
   saveProfiles(profiles().filter((x) => x.id !== id));
@@ -52,12 +53,12 @@ function deleteProfile(id, w) {
   Main.buildMenu();
 }
 function showProfileEditor(w) {
-  if (!Main.live(w)) return;
+  if (!Win.live(w)) return;
   const p = thisProfile();
   Main.hideOverlays(w);
   const [width] = w.win.getContentSize();
   w.win.contentView.addChildView(w.editView);
-  w.editView.setBounds({ x: Math.max(8, width - Main.EDIT_W - 8), y: Main.uiTop() - 4, width: Main.EDIT_W, height: Main.EDIT_H });
+  w.editView.setBounds({ x: Math.max(8, width - Main.EDIT_W - 8), y: Win.uiTop() - 4, width: Main.EDIT_W, height: Main.EDIT_H });
   w.editView.webContents.send('edit', { profile: true, title: p.name, folder: p.color, tree: Object.entries(PROFILE_COLORS).map(([name, id]) => ({ name, id, depth: 0 })) });
   w.editView.setVisible(true);
   w.editView.webContents.focus();
@@ -74,7 +75,7 @@ function profileItems(getW) {
   ];
 }
 
-app.on('second-instance', () => app.whenReady().then(() => openProfile(Boot.PROFILE, Main.focusedW())));
+app.on('second-instance', () => app.whenReady().then(() => openProfile(Boot.PROFILE, Win.focusedW())));
 app.on('did-become-active', () => { if (app.isReady()) Main.buildMenu(); }); // another profile may have added or renamed one
 
 Object.assign(module.exports, { PROFILE_COLORS, profiles, thisProfile, saveProfiles, openProfile, profileItems });
