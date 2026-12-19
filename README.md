@@ -88,6 +88,8 @@ Privacy Notice, Licenses). See `PRIVACY.md` for every request Bastion makes, and
 - New-tab page with clock, private search and blocked stats
 - Download Addresses (⇧⌘L, File menu or the download button's menu): a panel under the toolbar takes one or more download addresses, pasted from anywhere, such as another browser, a chat or a text file, and fills itself in when the clipboard holds some. Return downloads each http(s) address (it asks first for more than 5), Shift+Return adds a line, Esc closes it. Addresses that need another browser's sign-in won't work, since Bastion sends its own cookies. Each download's menu has Copy Download Address, and a failed download has Resume from Copied Address, which carries on in the same file from a fresh address for it
 - Find in Page (⌘F, Edit › Find…): a bar at the top right shows "2 of 5" as you type; Return or ⌘G goes to the next match, Shift+Return or ⇧⌘G to the previous, Esc closes it and leaves the match selected. It closes when you switch tabs or the page changes
+- File › Import Bookmarks and History… (or Settings): from Chrome, Brave, Edge, Arc, Vivaldi or Firefox, read straight from their files (they can stay open), or from a bookmarks HTML file (Safari: File › Export › Bookmarks first). Bookmarks go into an "Imported from …" folder; addresses already bookmarked or in history are skipped
+- File › Import Passwords… (or Settings): from the CSV file Chrome, Safari, Firefox and others export. A login already saved for the same site and username is kept. The CSV holds passwords in plain text, so Bastion offers to move it to the Trash
 - Print (⌘P, File › Print…) opens the macOS print dialog; its PDF menu saves the page as a PDF
 - A page that can't load says why: a site that doesn't exist, no internet, a site not answering, a page Guard blocked, or a certificate that can't be trusted (Bastion never opens that one, and offers no way around it). Try Again or ⌘R retries
 - A crashed page shows "This page crashed." with Reload; a tab that crashed in the background reloads when you go back to it. A page that stops responding offers Reload too
@@ -151,6 +153,7 @@ Privacy Notice, Licenses). See `PRIVACY.md` for every request Bastion makes, and
 - `suggest.js`: address bar suggestion ranking (test: `node suggest.test.js`)
 - `bookmarks.js`: bookmark and folder operations (test: `node bookmarks.test.js`)
 - `logins.js`: which sites a saved login may fill (test: `node logins.test.js`)
+- `importers.js`: reading other browsers' bookmarks, history and password exports (test: `node importers.test.js`)
 - `test/smoke.mjs`: end-to-end test of the real app (`npm run smoke`); `npm test` runs every unit test. GitHub runs both on each pull request (`.github/workflows/checks.yml`)
 - `update.js`: release signature check and app swap for Install and Restart (test: `node update.test.js`); `build/release.js` makes the signed release zip
 - `ui/`: browser chrome (`index.html`, `style.css`, `app.js`, `preload.js`), new-tab page and reading mode (`reader.html`, `reader.js`, `reader.css`)
