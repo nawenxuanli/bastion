@@ -4,7 +4,6 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'bastion', privileges: { standar
 const path = require('path');
 const { pathToFileURL } = require('url');
 const fs = require('fs');
-const net = require('net');
 const { spawn } = require('child_process');
 const { ElectronBlocker, Request, adsAndTrackingLists } = require('@ghostery/adblocker-electron');
 const { getDomain } = require('tldts-experimental');
@@ -16,6 +15,7 @@ const Boot = require('./boot');
 const S = require('./state');
 const Files = require('./files');
 const Win = require('./windows');
+const Private = require('./private');
 const Profiles = require('./profiles');
 const Player = require('./player');
 const Updater = require('./updater');
@@ -99,7 +99,7 @@ function sendLists() {
 const newTabQuery = (w) => ({
   total: String(S.store.totalBlocked),
   mode: w?.kind || 'normal',
-  tor: w?.kind === 'tor' ? torStatus() : '',
+  tor: w?.kind === 'tor' ? Private.torStatus() : '',
   wp: !w || w.kind === 'normal' ? wallpaperParam() : 'none',
   bm: JSON.stringify(S.bookmarks.slice(0, 8).map(({ url, title }) => ({ url, title, icon: S.favicons[hostOf(url)] || '' }))),
 });
@@ -162,14 +162,14 @@ const hostOf = (u) => { try { return new URL(u).hostname; } catch { return ''; }
 const isNewTab = (u) => u.startsWith('file:') && u.includes('newtab.html');
 // Guard turned off in a private or Tor window only last until those windows close (privateAllow), so they leave no trace.
 const privateAllow = new Set();
-const shieldsDown = (u, w) => S.store.allowlist.includes(hostOf(u)) || (!!w && isPrivate(w) && privateAllow.has(hostOf(u)));
+const shieldsDown = (u, w) => S.store.allowlist.includes(hostOf(u)) || (!!w && Private.isPrivate(w) && privateAllow.has(hostOf(u)));
 // Guard's controls, per site (store.sites[host]) over defaults for all sites (store.shieldDefaults) over these.
 // ads: 'aggressive' blocks every listed request, 'standard' lets the site's own (same-site) requests through, 'allow' blocks none.
 // cookies: 'cross' strips cookies from and to other sites' requests in the page, 'all' strips every cookie, 'allow' none.
 const SHIELD_DEFAULTS = { ads: 'aggressive', https: true, scripts: false, fp: true, cookies: 'cross', social: true, forget: false, referrer: true };
 const privateSites = new Map(); // a private or Tor window's per-site changes: forgotten with those windows, like privateAllow
 const siteOf = (u) => { try { const h = new URL(u).hostname; return getDomain(h) || h; } catch { return ''; } };
-const shieldsFor = (u, w) => ({ ...SHIELD_DEFAULTS, ...S.store.shieldDefaults, ...S.store.sites[hostOf(u)], ...(w && isPrivate(w) ? privateSites.get(hostOf(u)) : null) });
+const shieldsFor = (u, w) => ({ ...SHIELD_DEFAULTS, ...S.store.shieldDefaults, ...S.store.sites[hostOf(u)], ...(w && Private.isPrivate(w) ? privateSites.get(hostOf(u)) : null) });
 // The page a request belongs to: the request itself for a top-level navigation, else what the tab shows.
 const pageOf = (d, tab) => (d.resourceType === 'mainFrame' ? d.url : tab?.view.webContents.getURL() || '');
 // Tracking parameters removed from links you open (ones used on every site).
@@ -372,7 +372,7 @@ async function setupShields() {
   };
 
   blocker.enableBlockingInSession(S.ses);
-  shieldExtras(S.ses);
+  Private.shieldExtras(S.ses);
   S.shields = blocker; // private and Tor sessions turn it on when first used (sessionFor)
 }
 
@@ -384,7 +384,7 @@ let sessionTimer;
 const saveSessionSoon = () => { clearTimeout(sessionTimer); sessionTimer = setTimeout(saveSession, 1000); };
 function saveSession() {
   clearTimeout(sessionTimer);
-  const open = [...Win.windows].filter((w) => Win.live(w) && !isPrivate(w)); // private and Tor windows are never saved
+  const open = [...Win.windows].filter((w) => Win.live(w) && !Private.isPrivate(w)); // private and Tor windows are never saved
   if (!open.length) return; // after the last window closes, tabs are gone: keep what its close saved
   const saved = open.map(snapshot);
   const file = Files.dataFile('session.json');
@@ -462,7 +462,7 @@ function createTab(w, url, restore, lazy) {
   const wc = view.webContents;
   if (w.kind === 'tor') {
     wc.setWebRTCIPHandlingPolicy('disable_non_proxied_udp'); // WebRTC must not reveal the real IP
-    wc.on('did-finish-load', () => { if (isNewTab(wc.getURL())) wc.executeJavaScript(`setTor(${JSON.stringify(torStatus())})`).catch(() => {}); }); // status may have changed while it loaded
+    wc.on('did-finish-load', () => { if (isNewTab(wc.getURL())) wc.executeJavaScript(`setTor(${JSON.stringify(Private.torStatus())})`).catch(() => {}); }); // status may have changed while it loaded
   }
   const tab = { view, w, blocked: 0, log: [], favicon: '', lastActive: Date.now(), pinned: !!restore?.pinned, group: restore?.group };
   w.tabs.set(wc.id, tab);
@@ -547,17 +547,17 @@ function createTab(w, url, restore, lazy) {
   Player.watchPlayer(tab);
   wc.on('did-navigate-in-page', (_, url) => { if (isNewTab(url) && url.endsWith('#wallpaper') && tab.w.kind === 'normal') showWallpaperMenu(tab.w); }); // its Wallpaper button
   // Private and Tor windows leave no history and no favicon cache behind.
-  wc.on('did-navigate', (_, url) => { if (tab.reading) leaveReader(tab); tab.readable = false; tab.blocked = 0; tab.log = []; tab.pdf = false; tab.frames = null; tab.cardParts = null; tab.favicon = S.favicons[hostOf(url)] || ''; if (!isPrivate(tab.w)) recordVisit(url, ''); sendState(tab.w); });
+  wc.on('did-navigate', (_, url) => { if (tab.reading) leaveReader(tab); tab.readable = false; tab.blocked = 0; tab.log = []; tab.pdf = false; tab.frames = null; tab.cardParts = null; tab.favicon = S.favicons[hostOf(url)] || ''; if (!Private.isPrivate(tab.w)) recordVisit(url, ''); sendState(tab.w); });
   // Passwords: a page leaving after a password was typed may have signed in from script (see pwLeaving).
   const wcId = wc.id;
   wc.on('did-start-navigation', (d) => { if (d.isMainFrame && !d.isSameDocument) pwLeaving(tab, wcId); });
   wc.once('destroyed', () => pwForget(wcId));
-  wc.on('did-navigate-in-page', (_, url, isMainFrame) => { if (isMainFrame && !isPrivate(tab.w)) recordVisit(url, wc.getTitle()); });
+  wc.on('did-navigate-in-page', (_, url, isMainFrame) => { if (isMainFrame && !Private.isPrivate(tab.w)) recordVisit(url, wc.getTitle()); });
   wc.on('page-title-updated', (_, title) => {
-    if (!isPrivate(tab.w) && S.history[0]?.url === wc.getURL() && S.history[0].title !== title) { S.history[0].title = title; saveHistorySoon(); }
+    if (!Private.isPrivate(tab.w) && S.history[0]?.url === wc.getURL() && S.history[0].title !== title) { S.history[0].title = title; saveHistorySoon(); }
   });
   wc.on('page-favicon-updated', (_, icons) => {
-    if (isPrivate(tab.w)) return privateFavicon(tab, icons[0]);
+    if (Private.isPrivate(tab.w)) return Private.privateFavicon(tab, icons[0]);
     tab.favicon = icons[0] || ''; sendState(tab.w); cacheFavicon(wc.getURL(), tab.favicon);
   });
   for (const ev of ['page-title-updated', 'did-start-loading', 'did-stop-loading', 'did-navigate-in-page']) wc.on(ev, () => sendState(tab.w));
@@ -793,10 +793,10 @@ function closeTab(id) {
   const idx = ids.indexOf(id);
   const s = navState(tab);
   if (s.entries.length && !isNewTab(s.entries[s.index]?.url || '')) {
-    const list = isPrivate(w) ? w.closed : S.closedTabs; // a private window keeps its own, in memory only
+    const list = Private.isPrivate(w) ? w.closed : S.closedTabs; // a private window keeps its own, in memory only
     list.push({ ...s, pos: idx, pinned: !!tab.pinned });
     if (list.length > 25) list.shift();
-    if (!isPrivate(w)) saveClosedTabs();
+    if (!Private.isPrivate(w)) saveClosedTabs();
   }
   w.win.contentView.removeChildView(tab.view);
   tab.view.webContents.close();
@@ -972,7 +972,7 @@ function tabSearchItems(w, reset) {
     return { id, title: page.title || url || 'New Tab', url, icon: S.favicons[hostOf(url)] || '', active: x === w && id === w.activeId };
   }));
   // reopenTab(i) always picks from closedTabs, so private and Tor windows list none (⇧⌘T reopens theirs)
-  const closed = isPrivate(w) ? [] : S.closedTabs.map((t, i) => {
+  const closed = Private.isPrivate(w) ? [] : S.closedTabs.map((t, i) => {
     const p = t.entries[t.index] || {};
     return { i, title: p.title || p.url || 'Tab', url: p.url || '', icon: S.favicons[hostOf(p.url)] || '' };
   }).reverse().slice(0, 10);
@@ -1337,7 +1337,7 @@ function sendState(w) {
       shieldsUp: !shieldsDown(url, w),
       shieldSite: shieldsFor(url, w), // this site's controls, and the defaults for all sites
       shieldDefaults: { ...SHIELD_DEFAULTS, ...S.store.shieldDefaults },
-      shieldCustom: !!(S.store.sites[hostOf(url)] || (isPrivate(w) && privateSites.get(hostOf(url)))),
+      shieldCustom: !!(S.store.sites[hostOf(url)] || (Private.isPrivate(w) && privateSites.get(hostOf(url)))),
       blocked: cur?.blocked ?? 0,
       log: w.panel === 'shields' ? cur?.log ?? [] : [],
       bookmarked: S.bookmarks.some((b) => b.url === url),
@@ -1347,7 +1347,7 @@ function sendState(w) {
       vertical: S.store.verticalTabs,
       collapsed: S.store.tabsCollapsed,
       kind: w.kind,
-      tor: w.kind === 'tor' ? torStatus() : '',
+      tor: w.kind === 'tor' ? Private.torStatus() : '',
       profile: { name: Profiles.thisProfile().name, color: Profiles.thisProfile().color },
     });
   });
@@ -1389,7 +1389,7 @@ const commands = {
   // ⇧⌘T in a private or Tor window reopens that window's own closed tabs; a pick from the History menu (i) is a normal one.
   reopenTab: (i, w) => {
     const picked = Number.isInteger(i) && i >= 0;
-    const list = !picked && isPrivate(w) ? w.closed : S.closedTabs;
+    const list = !picked && Private.isPrivate(w) ? w.closed : S.closedTabs;
     const [t] = list.splice(picked ? i : list.length - 1, 1);
     if (!t) return;
     if (list === S.closedTabs) saveClosedTabs();
@@ -1401,15 +1401,15 @@ const commands = {
   // ⌥⇧⌘T: ⇧⌘T until none are left (newest first, so each goes back where it was); a
   // private or Tor window reopens its own.
   reopenAllTabs: (_, w) => {
-    const list = isPrivate(w) ? w.closed : S.closedTabs;
+    const list = Private.isPrivate(w) ? w.closed : S.closedTabs;
     while (list.length && Win.live(w)) commands.reopenTab(undefined, w);
   },
   // ⌃⌥⇧⌘T: forget the closed tabs ⌥⇧⌘T would reopen (a private or Tor window: its own).
   clearClosedTabs: (_, w) => {
-    const list = isPrivate(w) ? w.closed : S.closedTabs;
+    const list = Private.isPrivate(w) ? w.closed : S.closedTabs;
     if (!list.length || !ask(w, `Clear ${list.length} closed tab${list.length > 1 ? 's' : ''}?`, "You won't be able to reopen them.", 'Clear')) return;
     list.length = 0;
-    if (!isPrivate(w)) saveClosedTabs();
+    if (!Private.isPrivate(w)) saveClosedTabs();
   },
   // ⌃⌥⌘N: forget every closed window, after asking.
   clearClosedWindows: (_, w) => {
@@ -1420,12 +1420,12 @@ const commands = {
   },
   // ⌃⌥⌘⌫: forget every closed tab (private and Tor windows' own too) and closed window, after asking.
   clearClosedAll: (_, w) => {
-    const own = [...Win.windows].filter(isPrivate).reduce((n, x) => n + x.closed.length, 0);
+    const own = [...Win.windows].filter(Private.isPrivate).reduce((n, x) => n + x.closed.length, 0);
     const tabs = S.closedTabs.length + own, wins = S.closedWindows.length;
     if (!tabs && !wins) return;
     const what = [tabs && `${tabs} closed tab${tabs > 1 ? 's' : ''}`, wins && `${wins} closed window${wins > 1 ? 's' : ''}`].filter(Boolean).join(' and ');
     if (!ask(w, `Clear ${what}?`, "You won't be able to reopen them.", 'Clear')) return;
-    for (const x of Win.windows) if (isPrivate(x)) x.closed.length = 0;
+    for (const x of Win.windows) if (Private.isPrivate(x)) x.closed.length = 0;
     S.closedTabs.length = 0;
     S.closedWindows.length = 0;
     saveClosedTabs();
@@ -1538,7 +1538,7 @@ const commands = {
   },
   moveBookmark: ({ url, folder, before }) => applyBookmarks(B.moveBookmark(bmState(), url, folder, before)),
   folderMenu: (arg, w) => showFolderMenu(w, arg),
-  modeMenu: (at, w) => showModeMenu(w, at),
+  modeMenu: (at, w) => Private.showModeMenu(w, at),
   downloadsMenu: (at, w) => showDownloadsMenu(w, at),
   loginsMenu: (at, w) => showLoginsMenu(w, at),
   loginMenu: (id, w) => showLoginMenu(w, id),
@@ -1713,7 +1713,7 @@ const commands = {
     if (scope === 'all') S.store.shieldDefaults = { ...S.store.shieldDefaults, [key]: value };
     else if (!host) return;
     else {
-      const sites = isPrivate(w) ? null : S.store.sites; // a private window's changes stay in memory
+      const sites = Private.isPrivate(w) ? null : S.store.sites; // a private window's changes stay in memory
       const own = { ...(sites ? sites[host] : privateSites.get(host)), [key]: value };
       if (value === { ...SHIELD_DEFAULTS, ...S.store.shieldDefaults, ...(sites ? null : S.store.sites[host]) }[key]) delete own[key]; // same as what it falls back to: follow that
       const next = Object.keys(own).length ? own : null;
@@ -1725,14 +1725,14 @@ const commands = {
   resetShields: (_, w) => {
     const host = hostOf(active(w)?.getURL() || '');
     if (!host) return;
-    if (isPrivate(w)) privateSites.delete(host); else { delete S.store.sites[host]; Files.saveStore(); }
+    if (Private.isPrivate(w)) privateSites.delete(host); else { delete S.store.sites[host]; Files.saveStore(); }
     reloadKeepingPanel(w);
   },
   toggleShields: (_, w) => {
     const host = hostOf(active(w)?.getURL() || '');
     if (!host) return;
     if (S.store.allowlist.includes(host)) { S.store.allowlist = S.store.allowlist.filter((h) => h !== host); Files.saveStore(); }
-    else if (isPrivate(w)) privateAllow.has(host) ? privateAllow.delete(host) : privateAllow.add(host); // forgotten with the private windows
+    else if (Private.isPrivate(w)) privateAllow.has(host) ? privateAllow.delete(host) : privateAllow.add(host); // forgotten with the private windows
     else { S.store.allowlist = [...S.store.allowlist, host]; Files.saveStore(); }
     reloadKeepingPanel(w);
   },
@@ -1844,13 +1844,13 @@ function fileItems(getW) {
     { label: 'New Tab', accelerator: 'CmdOrCtrl+T', click: run('newTab') },
     { label: 'New Window', accelerator: 'CmdOrCtrl+N', click: () => createWindow(besides(getW())) },
     { label: 'New Private Window', accelerator: 'Shift+CmdOrCtrl+N', click: () => createWindow(besides(getW()), false, 'private') },
-    { label: 'New Private Window with Tor', accelerator: 'Alt+Shift+CmdOrCtrl+N', click: () => openTorWindow(getW()) },
-    { label: 'New Tor Identity', accelerator: 'Shift+CmdOrCtrl+U', click: () => newTorIdentity(getW()) }, // does nothing without Tor windows
-    { label: 'Close All Private Windows', accelerator: 'Alt+Shift+CmdOrCtrl+W', click: () => closeWindowsOf('private') }, // Tor windows stay open
-    { label: 'Close All Tor Windows', accelerator: 'Ctrl+Shift+CmdOrCtrl+W', click: () => closeWindowsOf('tor') },
-    { label: 'Close All Private and Tor Windows', accelerator: 'Ctrl+Alt+Shift+CmdOrCtrl+W', click: () => closeWindowsOf('private', 'tor') },
-    { label: 'Close All Normal Windows', accelerator: 'Ctrl+Alt+CmdOrCtrl+W', click: closeNormalWindows }, // Reopen Closed Window brings them back
-    { label: 'Close All Windows', accelerator: 'Ctrl+CmdOrCtrl+W', click: closeAllWindows }, // then Bastion quits
+    { label: 'New Private Window with Tor', accelerator: 'Alt+Shift+CmdOrCtrl+N', click: () => Private.openTorWindow(getW()) },
+    { label: 'New Tor Identity', accelerator: 'Shift+CmdOrCtrl+U', click: () => Private.newTorIdentity(getW()) }, // does nothing without Tor windows
+    { label: 'Close All Private Windows', accelerator: 'Alt+Shift+CmdOrCtrl+W', click: () => Private.closeWindowsOf('private') }, // Tor windows stay open
+    { label: 'Close All Tor Windows', accelerator: 'Ctrl+Shift+CmdOrCtrl+W', click: () => Private.closeWindowsOf('tor') },
+    { label: 'Close All Private and Tor Windows', accelerator: 'Ctrl+Alt+Shift+CmdOrCtrl+W', click: () => Private.closeWindowsOf('private', 'tor') },
+    { label: 'Close All Normal Windows', accelerator: 'Ctrl+Alt+CmdOrCtrl+W', click: Private.closeNormalWindows }, // Reopen Closed Window brings them back
+    { label: 'Close All Windows', accelerator: 'Ctrl+CmdOrCtrl+W', click: Private.closeAllWindows }, // then Bastion quits
     { label: 'Close Tab', accelerator: 'CmdOrCtrl+W', click: run('closeTab') },
     { label: 'Reopen Closed Tab', accelerator: 'Shift+CmdOrCtrl+T', click: run('reopenTab') },
     { label: 'Reopen All Closed Tabs', accelerator: 'Alt+Shift+CmdOrCtrl+T', click: run('reopenAllTabs') },
@@ -2062,7 +2062,7 @@ function buildMenu() {
         { type: 'separator' },
         { label: 'Show File Menu', accelerator: 'Alt+CmdOrCtrl+F', click: () => showFileMenu(Win.focusedW()) },
         { label: 'Show Tab Menu', accelerator: 'Alt+CmdOrCtrl+T', click: () => showActiveTabMenu(Win.focusedW()) },
-        { label: 'Show Private / Tor Menu', accelerator: 'Alt+Shift+CmdOrCtrl+U', click: () => showActiveModeMenu(Win.focusedW()) },
+        { label: 'Show Private / Tor Menu', accelerator: 'Alt+Shift+CmdOrCtrl+U', click: () => Private.showActiveModeMenu(Win.focusedW()) },
       ],
     },
     {
@@ -2151,7 +2151,7 @@ app.whenReady().then(() => nativeTheme.on('updated', () => { for (const w of Win
 function createWindow(saved = {}, empty = false, kind = 'normal') {
   const groups = Object.entries(saved.groups && typeof saved.groups === 'object' ? saved.groups : {})
     .filter(([, g]) => g && typeof g === 'object').map(([id, g]) => [id, { name: String(g.name || '').slice(0, 40), color: g.color in GROUP_COLORS ? g.color : 'grey', collapsed: !!g.collapsed }]);
-  const w = { kind, ses: sessionFor(kind), closed: [], tabs: new Map(), groups: new Map(groups), activeId: null, panel: null, suggestions: [], openFolder: null, folderRect: null, lastSuggest: null, pending: false };
+  const w = { kind, ses: Private.sessionFor(kind), closed: [], tabs: new Map(), groups: new Map(groups), activeId: null, panel: null, suggestions: [], openFolder: null, folderRect: null, lastSuggest: null, pending: false };
   w.win = new BrowserWindow({
     width: 1280,
     height: 820,
@@ -2182,8 +2182,8 @@ function createWindow(saved = {}, empty = false, kind = 'normal') {
   });
   w.win.on('resize', () => { layout(w); hideOverlays(w); hideView(w, w.toastView); hideView(w, w.tabSearchView); if (w.findView.getVisible()) placeFind(w); });
   w.win.on('close', () => { // tabs are still there; closing the last tab saves an empty session
-    if (S.quitting || isPrivate(w)) return; // private and Tor windows can't be reopened
-    if ([...Win.windows].filter((x) => !isPrivate(x)).length === 1) return saveSession();
+    if (S.quitting || Private.isPrivate(w)) return; // private and Tor windows can't be reopened
+    if ([...Win.windows].filter((x) => !Private.isPrivate(x)).length === 1) return saveSession();
     const snap = snapshot(w);
     if (!snap.tabs.some(Boolean)) return; // nothing worth reopening
     S.closedWindows.push(snap);
@@ -2198,7 +2198,7 @@ function createWindow(saved = {}, empty = false, kind = 'normal') {
     if (S.toastOffer?.w === w) { clearTimeout(S.toastTimer); S.toastOffer = null; }
     if (S.lastW === w) S.lastW = [...Win.windows].pop() || null;
     if (!S.quitting && Win.windows.size) saveSession();
-    if (isPrivate(w) && ![...Win.windows].some((x) => x.kind === w.kind)) endPrivate(w.kind);
+    if (Private.isPrivate(w) && ![...Win.windows].some((x) => x.kind === w.kind)) Private.endPrivate(w.kind);
   });
   createSuggestView(w);
   if (!empty) {
@@ -2356,21 +2356,21 @@ ipcMain.on('pw-user', (e, username) => {
 });
 ipcMain.on('pw-typed', (e, login) => {
   const tab = pwTab(e);
-  if (!tab || isPrivate(tab.w)) return;
+  if (!tab || Private.isPrivate(tab.w)) return;
   if (typeof login?.password !== 'string' || !login.password) { typed.delete(e.sender.id); return; }
   typed.set(e.sender.id, { origin: originOf(e.senderFrame.url), username: String(login.username || '').slice(0, 500), password: login.password.slice(0, 1000) });
 });
 ipcMain.on('pw-submit', (e, login) => {
   const tab = pwTab(e);
   typed.delete(e.sender.id);
-  if (!tab || isPrivate(tab.w) || typeof login?.password !== 'string' || !login.password) return;
+  if (!tab || Private.isPrivate(tab.w) || typeof login?.password !== 'string' || !login.password) return;
   offerLogin(tab, originOf(e.senderFrame.url), typeof login.username === 'string' ? login.username : '', login.password, e.sender.id);
 });
 // A page navigating away after a password was typed: many sites sign in from script, without a form submit.
 function pwLeaving(tab, id) {
   const t = typed.get(id);
   typed.delete(id);
-  if (t && !isPrivate(tab.w)) offerLogin(tab, t.origin, t.username, t.password, id);
+  if (t && !Private.isPrivate(tab.w)) offerLogin(tab, t.origin, t.username, t.password, id);
 }
 function pwForget(id) { typed.delete(id); pendingUser.delete(id); }
 function offerLogin(tab, origin, username, password, id) {
@@ -2408,13 +2408,13 @@ ipcMain.on('af-fields', (e, f) => {
 // their field when it changes, and the page's submit then offers the card put together from the parts.
 ipcMain.on('af-part', (e, part) => {
   const tab = pwTab(e);
-  if (!tab || isPrivate(tab.w) || !secureFor(e.senderFrame.url) || !CC_KINDS.includes(part?.kind)) return;
+  if (!tab || Private.isPrivate(tab.w) || !secureFor(e.senderFrame.url) || !CC_KINDS.includes(part?.kind)) return;
   tab.cardParts = { ...tab.cardParts, [part.kind]: String(part.value || '').slice(0, 100), at: Date.now() };
 });
 // An address or card submitted in a form: offer to keep it, unless it's kept already.
 ipcMain.on('af-submit', (e, got) => {
   const tab = pwTab(e);
-  if (!tab || isPrivate(tab.w) || !safeStorage.isEncryptionAvailable()) return;
+  if (!tab || Private.isPrivate(tab.w) || !safeStorage.isEncryptionAvailable()) return;
   let address = cleanAddress(got?.address);
   let card = cleanCard(got?.card);
   const parts = tab.cardParts;
@@ -2776,275 +2776,12 @@ async function showActiveDownloadsMenu(w) {
   if (Win.live(w)) showDownloadsMenu(w, r ? { x: r[0], y: r[1] } : { x: width - 220, y: Win.uiTop() - 4 });
 }
 
-// ---------- private & Tor windows ----------
-// Private windows share one in-memory session ('bastion-private', no "persist:"), Tor windows another ('bastion-tor') that
-// goes through a tor process Bastion runs. Neither records history, closed tabs/windows, favicons or session restore,
-// and each session's cookies, cache and storage are wiped when its last window closes.
-const isPrivate = (w) => w.kind !== 'normal';
-function sessionFor(kind) {
-  if (kind === 'normal') return watchFullscreen(S.ses);
-  const s = watchFullscreen(session.fromPartition(kind === 'tor' ? 'bastion-tor' : 'bastion-private'));
-  watchDownloads(s);
-  if (!watchedPw.has(s)) { watchedPw.add(s); watchPasswords(s); }
-  if (S.shields && !shieldedSessions.has(s)) { shieldSession(s); shieldedSessions.add(s); }
-  Player.servePlayer(s);
-  return s;
-}
-// A page asks for fullscreen just before the window would go fullscreen (enter-html-full-screen comes later): cover the
-// tabs now, and on macOS make the window non-fullscreenable for the moment, so Electron keeps the page fullscreen inside the
-// window (Esc still works) and coverScreen fills the screen instead. A window already in macOS fullscreen stays as it is.
-// Site permissions, like Chrome: harmless ones are granted, the ones that reach your camera, microphone, location, clipboard,
-// screen or other apps are asked for in a prompt (the answer kept for that site until Bastion quits, or until a private
-// session ends), and the rest are refused. Tor windows refuse those too, without asking: they'd identify you.
-const SITE_ALLOW = new Set(['fullscreen', 'pointerLock', 'keyboardLock', 'clipboard-sanitized-write', 'mediaKeySystem', 'speaker-selection']);
-const SITE_ASK = {
-  media: (d) => [d.mediaTypes?.includes('video') && 'your camera', d.mediaTypes?.includes('audio') && 'your microphone'].filter(Boolean).join(' and ') || 'your camera and microphone',
-  geolocation: () => 'your location',
-  notifications: () => 'show notifications',
-  'clipboard-read': () => 'see what you copy (read the clipboard)',
-  'display-capture': () => 'share your screen',
-  midiSysex: () => 'control your MIDI devices',
-  openExternal: (d) => `open ${d.externalURL ? `“${String(d.externalURL).split(':')[0]}:” links in another app` : 'another app'}`,
-};
-const siteAnswers = new WeakMap(); // session -> Map(`${origin} ${permission}` -> true | false | Promise while asking)
-const answersOf = (s) => siteAnswers.get(s) || siteAnswers.set(s, new Map()).get(s);
-// shortcut: a media answer covers camera and microphone together; ask per device if sites need finer control.
-function askSite(s, wc, permission, details) {
-  const t = Win.tabOf(wc.id);
-  const origin = originOf(details.requestingUrl || wc.getURL());
-  if (!t || !origin || t.w.kind === 'tor') return Promise.resolve(false);
-  const key = `${origin} ${permission}`, answers = answersOf(s);
-  if (answers.has(key)) return Promise.resolve(answers.get(key));
-  const asking = dialog.showMessageBox(t.w.win, { type: 'question', message: `Allow ${hostLabel(origin)} to ${SITE_ASK[permission](details)}?`,
-    buttons: ['Allow', 'Don’t Allow'], defaultId: 1, cancelId: 1 }).then(({ response }) => response === 0, () => false)
-    .then((ok) => { answers.set(key, ok); return ok; });
-  answers.set(key, asking); // a second request while the prompt is up waits for the same answer
-  return asking;
-}
-const fullscreenWatched = new WeakSet();
-function watchFullscreen(s) {
-  if (fullscreenWatched.has(s)) return s;
-  fullscreenWatched.add(s);
-  s.setPermissionRequestHandler((wc, permission, cb, details) => {
-    const t = permission === 'fullscreen' && Win.tabOf(wc.id);
-    if (t) {
-      if (process.platform === 'darwin' && !t.w.win.isFullScreen() && !t.w.htmlFull) { t.w.videoCover = true; t.w.win.setFullScreenable(false); }
-      startHtmlFull(t.w, wc.id);
-      setTimeout(() => { if (t.w.htmlFull === wc.id && !t.w.htmlEntered) endHtmlFull(t.w); }, 2000); // asked but never went fullscreen
-    }
-    if (SITE_ALLOW.has(permission)) return cb(true);
-    if (!SITE_ASK[permission]) return cb(false);
-    askSite(s, wc, permission, details || {}).then(cb);
-  });
-  // What pages see when they check first (Notification.permission, navigator.permissions): only what's really granted.
-  s.setPermissionCheckHandler((wc, permission, origin) => {
-    if (SITE_ALLOW.has(permission)) return true;
-    if (!SITE_ASK[permission] || !wc) return false;
-    return answersOf(s).get(`${originOf(origin) || origin} ${permission}`) === true;
-  });
-  return s;
-}
-const shieldedSessions = new Set();
-// enableBlockingInSession can only be used once: it also registers app-wide IPC handlers, which already serve every
-// session. So for these sessions add just its per-session parts: the cosmetic-filter preload and the request hooks.
-function shieldSession(s) {
-  s.registerPreloadScript({ type: 'frame', filePath: require.resolve('@ghostery/adblocker-electron-preload') });
-  s.webRequest.onHeadersReceived({ urls: ['<all_urls>'] }, (d, cb) => S.shields.onHeadersReceived(d, cb));
-  shieldExtras(s);
-}
-// Guard's own parts, beyond the engine: cookie stripping on requests, and the in-page protections (ui/shields.js).
-function shieldExtras(s) {
-  Player.hookRequests(s); // replaces the engine's own request hook with one that also opens Bastion Player
-  s.registerPreloadScript({ type: 'frame', filePath: path.join(__dirname, 'ui', 'shields.js') });
-}
-
-// ⌥⇧⌘W / ⌃⇧⌘W / ⌃⌥⇧⌘W / ⌃⌥⌘W: close every private, Tor, private and Tor, or normal
-// window; the last private or Tor window to close wipes that session (and stops tor).
-// With only normal windows open, closing them all quits, so quit outright: the
-// session is kept and they come back on the next launch.
-function closeNormalWindows() {
-  if ([...Win.windows].every((w) => !isPrivate(w))) return app.quit();
-  closeWindowsOf('normal');
-}
-// One at a time, like closing them by hand: each 'close' handler sees the windows that are
-// really still open, so the last normal window goes to the session, not Reopen Closed Window.
-// ⌃⌘W: close every window by hand, private and Tor first, so the last normal window is
-// the one kept for the next launch and the others go to Reopen Closed Window. Bastion
-// quits after the last one, like closing them all yourself (⌘Q keeps them all instead).
-async function closeAllWindows() {
-  await closeWindowsOf('private', 'tor');
-  await closeWindowsOf('normal');
-}
-
-async function closeWindowsOf(...kinds) {
-  for (const w of [...Win.windows]) {
-    if (!Win.live(w) || !kinds.includes(w.kind)) continue;
-    await new Promise((done) => { w.win.once('closed', done); w.win.close(); });
-  }
-}
-
-function endPrivate(kind) {
-  const s = sessionFor(kind);
-  for (const d of S.downloads) if (d.ses === s) d.item?.cancel(); // like Chrome: a private download stops with its windows
-  S.downloads = S.downloads.filter((d) => d.ses !== s);
-  closePopupsOf(s);
-  s.clearStorageData().catch(() => {});
-  s.clearCache().catch(() => {});
-  s.clearAuthCache().catch(() => {});
-  siteAnswers.delete(s); // its permission answers go with it
-  if (![...Win.windows].some(isPrivate)) { privateAllow.clear(); privateSites.clear(); }
-  if (kind === 'tor') stopTor();
-}
-
-// A private tab's icon is fetched through its own session (Tor for Tor windows) and kept only in memory,
-// so the UI never loads it from the site itself.
-async function privateFavicon(tab, iconUrl) {
-  const pageUrl = tab.view.webContents.getURL();
-  let data = iconUrl?.startsWith('data:image/') ? iconUrl : '';
-  if (!data && /^https?:/.test(iconUrl || '')) {
-    try {
-      const res = await tab.w.ses.fetch(iconUrl);
-      const type = (res.headers.get('content-type') || '').split(';')[0];
-      if (res.ok && type.startsWith('image/')) data = `data:${type};base64,${Buffer.from(await res.arrayBuffer()).toString('base64')}`;
-    } catch {}
-  }
-  if (tab.view.webContents.isDestroyed() || tab.view.webContents.getURL() !== pageUrl || data.length > 64e3) return;
-  tab.favicon = data;
-  sendState(tab.w);
-}
-
-// tor: { proc, port, progress (0-100), failed } while it runs. Bastion starts it for the first Tor window and stops it
-// with the last one (and on quit). Its data folder only holds Tor's network cache, not browsing data.
-let tor = null;
-const TOR_PATHS = ['/opt/homebrew/bin/tor', '/usr/local/bin/tor'];
-const torBinary = () => [...TOR_PATHS, ...(process.env.PATH || '').split(':').map((d) => path.join(d, 'tor'))].find((p) => p && fs.existsSync(p));
-const torStatus = () => (!tor ? 'Tor is not running' : tor.failed ? 'Tor failed to start'
-  : tor.progress >= 100 ? 'Connected to Tor'
-  : tor.stuck ? `Can’t reach Tor (${tor.progress}%): this network may block it` // tor keeps retrying
-  : `Connecting to Tor… ${tor.progress}%`);
-const freePort = () => new Promise((resolve, reject) => {
-  const srv = net.createServer();
-  srv.on('error', reject);
-  srv.listen(0, '127.0.0.1', () => { const { port } = srv.address(); srv.close(() => resolve(port)); });
-});
-
-function torChanged() {
-  for (const w of Win.windows) {
-    if (w.kind !== 'tor' || !Win.live(w)) continue;
-    sendState(w);
-    for (const t of w.tabs.values()) if (isNewTab(t.view.webContents.getURL())) t.view.webContents.executeJavaScript(`setTor(${JSON.stringify(torStatus())})`).catch(() => {});
-  }
-}
-
-let torStarting = null; // two quick ⌥⇧⌘N presses share one start
-function startTor() {
-  if (tor) return Promise.resolve(tor);
-  return (torStarting ||= launchTor().finally(() => { torStarting = null; }));
-}
-async function launchTor() {
-  const bin = torBinary();
-  if (!bin) return null;
-  const port = await freePort();
-  const dir = Files.dataFile('tor');
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const proc = spawn(bin, [
-    '--SocksPort', `127.0.0.1:${port}`,
-    '--DataDirectory', dir,
-    '--ClientOnly', '1',
-    '--__OwningControllerProcess', String(process.pid), // tor exits by itself if Bastion crashes
-    '--Log', 'notice stdout',
-  ], { stdio: ['ignore', 'pipe', 'pipe'] });
-  const t = { proc, port, progress: 0, failed: false, stuck: false };
-  tor = t;
-  let buf = '';
-  proc.stdout.on('data', (d) => {
-    buf += d;
-    for (let n; (n = buf.indexOf('\n')) >= 0; buf = buf.slice(n + 1)) {
-      const line = buf.slice(0, n);
-      const m = /Bootstrapped (\d+)%/.exec(line);
-      if (tor !== t) continue;
-      if (m) { t.progress = Number(m[1]); t.stuck = false; torChanged(); }
-      else if (/Problem bootstrapping/.test(line) && !t.stuck) { t.stuck = true; torChanged(); }
-    }
-  });
-  proc.on('error', () => { t.failed = true; torChanged(); });
-  proc.on('exit', () => { if (tor === t) { t.failed = t.progress < 100 || !S.quitting; torChanged(); tor = null; } });
-  // Every request from Tor windows goes through tor's SOCKS port (host names are resolved by Tor too), localhost included.
-  await sessionFor('tor').setProxy({ proxyRules: `socks5://127.0.0.1:${port}`, proxyBypassRules: '<-loopback>' });
-  return t;
-}
-
-function stopTor() {
-  if (!tor) return;
-  const { proc } = tor;
-  tor = null;
-  proc.kill();
-}
-
-// ⌥⇧⌘N. The proxy is in place before the window exists, so a Tor window never sends anything outside Tor.
-async function openTorWindow(from) {
-  if (!torBinary()) {
-    dialog.showMessageBox(Win.live(from) ? from.win : undefined, { type: 'info', message: 'Tor isn’t installed', detail: 'Tor windows need the tor program. Install it with Homebrew:\n\nbrew install tor\n\nthen try again.', buttons: ['OK'] });
-    return;
-  }
-  try { await startTor(); } catch (e) { console.error('Tor failed to start:', e); return; }
-  createWindow(besides(from), false, 'tor');
-}
-
-// ⇧⌘U (as in Tor Browser): close every Tor window, wipe the Tor session, restart tor (all new circuits) and open a
-// fresh Tor window where the old one was. The new window opens before the old ones close, so the app doesn't quit.
-async function newTorIdentity(from) {
-  const old = [...Win.windows].filter((w) => w.kind === 'tor' && Win.live(w));
-  if (!old.length) return;
-  const here = Win.live(from) && from.kind === 'tor' ? from : old[0];
-  if (!ask(here, 'New Tor identity?', 'All Tor windows and tabs will close, their cookies and site data will be wiped, and Tor will reconnect with new circuits.', 'New Identity')) return;
-  const bounds = here.win.getBounds();
-  for (const w of old) { // stop their pages first, so nothing can set cookies again after the wipe
-    w.win.hide();
-    for (const t of w.tabs.values()) t.view.webContents.close();
-    w.tabs.clear();
-  }
-  stopTor();
-  const s = sessionFor('tor');
-  closePopupsOf(s);
-  await Promise.all([s.clearStorageData(), s.clearCache(), s.clearAuthCache(), s.closeAllConnections()].map((p) => p.catch(() => {})));
-  try { await startTor(); } catch (e) { console.error('Tor failed to start:', e); }
-  createWindow({ bounds }, false, 'tor');
-  for (const w of old) w.win.close();
-}
-
-// Clicking the Private / Tor badge: Tor windows get their status and New Tor Identity,
-// private windows a reminder and the private window commands.
-function showModeMenu(w, at) {
-  if (!Win.live(w) || !isPrivate(w)) return;
-  Menu.buildFromTemplate(w.kind === 'tor' ? [
-    { label: torStatus(), enabled: false },
-    { type: 'separator' },
-    { label: 'New Tor Identity', accelerator: 'Shift+CmdOrCtrl+U', click: () => newTorIdentity(w) },
-    { type: 'separator' },
-    { label: 'Close All Tor Windows', accelerator: 'Ctrl+Shift+CmdOrCtrl+W', click: () => closeWindowsOf('tor') },
-  ] : [
-    { label: 'Private window: nothing is kept', enabled: false },
-    { type: 'separator' },
-    { label: 'New Private Window', accelerator: 'Shift+CmdOrCtrl+N', click: () => createWindow(besides(w), false, 'private') },
-    { label: 'New Private Window with Tor', accelerator: 'Alt+Shift+CmdOrCtrl+N', click: () => openTorWindow(w) },
-    { type: 'separator' },
-    { label: 'Close All Private Windows', accelerator: 'Alt+Shift+CmdOrCtrl+W', click: () => closeWindowsOf('private') },
-  ]).popup({ window: w.win, x: Math.round(at?.x ?? 100), y: Math.round(at?.y ?? 80) });
-}
-
 // Links and files from other apps (macOS sends these to the default browser), possibly before the first window exists.
 const whenWindows = (open) => (S.pendingOpens ? S.pendingOpens.push(open) : open());
 const openExternal = (url) => whenWindows(() => createTab(Win.frontWindow(), url));
 app.on('open-url', (e, url) => { e.preventDefault(); if (/^https?:/i.test(url)) openExternal(url); });
 app.on('open-file', (e, file) => { e.preventDefault(); if (/\.webarchive$/i.test(file)) Archives.openWebarchive(file); else openExternal(pathToFileURL(file).href); });
 
-// ⌥⇧⌘U: the Private / Tor badge menu, under the badge.
-async function showActiveModeMenu(w) {
-  if (!Win.live(w) || !isPrivate(w)) return;
-  const r = await w.win.webContents.executeJavaScript("(() => { const r = document.getElementById('mode')?.getBoundingClientRect(); return r && [r.left, r.bottom + 4]; })()").catch(() => null);
-  if (Win.live(w)) showModeMenu(w, r ? { x: r[0], y: r[1] } : null);
-}
 // ---------- app ----------
 // Present as plain Chrome so sites don't serve "unsupported browser" pages.
 app.userAgentFallback = app.userAgentFallback.replace(/ (Electron|bastion-browser)\/\S+/g, '');
@@ -3085,9 +2822,10 @@ app.whenReady().then(async () => {
 // Save all windows before they start closing, so quitting brings every window back.
 app.on('before-quit', () => { saveSession(); S.quitting = true; Files.saveStore(); saveHistory(); for (const d of S.downloads) d.item?.cancel(); }); // a cancelled download's partial file is deleted
 app.on('window-all-closed', () => app.quit());
-app.on('will-quit', stopTor);
+app.on('will-quit', Private.stopTor);
 Object.assign(module.exports, {
-  HISTORY_LIMIT, applyBookmarks, bmState, saveHistory, sendLists, SHIELD_DEFAULTS, onBeforeSendHeaders, createTab,
-  showToast, hideView, hideOverlays, EDIT_W, EDIT_H, besides, sendState, ask, commands, buildMenu, createWindow, newId,
-  seal, savePasswords, originOf, whenWindows
+  HISTORY_LIMIT, applyBookmarks, bmState, saveHistory, sendLists, isNewTab, privateAllow, SHIELD_DEFAULTS,
+  privateSites, onBeforeSendHeaders, closePopupsOf, createTab, startHtmlFull, endHtmlFull, showToast, hideView,
+  hideOverlays, EDIT_W, EDIT_H, besides, sendState, ask, commands, buildMenu, createWindow, watchedPw, newId, seal,
+  savePasswords, originOf, hostLabel, watchPasswords, watchDownloads, whenWindows
 });
