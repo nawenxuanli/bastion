@@ -4,6 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const { spawn, execFileSync } = require('child_process');
 const U = require('./update');
+const Boot = require('./boot');
 const S = require('./state');
 const Main = require('./main');
 
@@ -87,6 +88,6 @@ async function installUpdate(release, version) {
     dialog.showMessageBox({ type: 'warning', message: "Bastion couldn't install the update.", detail: e.message });
   }
 }
-const autoUpdateCheck = () => { if (S.store.updateChecks && Main.PROFILE === 'default') checkForUpdates(false); };
+const autoUpdateCheck = () => { if (S.store.updateChecks && Boot.PROFILE === 'default') checkForUpdates(false); };
 
 Object.assign(module.exports, { UPDATE_REPO, checkForUpdates, autoUpdateCheck });
