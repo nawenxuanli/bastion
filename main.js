@@ -16,6 +16,7 @@ const { errorText, renderError } = require('./errorpage');
 const S = require('./state');
 const Player = require('./player');
 const Updater = require('./updater');
+const Settings = require('./settings');
 // Saved data: written whole to a .tmp file, then renamed over the old one, so a crash or full disk mid-write never
 // leaves half a file. A file that's there but can't be read is set aside as .bad-<time>, so saving the empty fallback
 // afterwards never overwrites what's left of it.
@@ -1815,7 +1816,7 @@ function reloadKeepingPanel(w) {
 ipcMain.on('cmd', (e, name, arg) => {
   const w = [...windows].find((x) => live(x) && [x.win.webContents, x.suggestView?.webContents, x.editView?.webContents, x.dlView?.webContents, x.findView?.webContents, x.toastView?.webContents, x.tabSearchView?.webContents].includes(e.sender));
   if (w) commands[name]?.(arg, w);
-  else if (S.settingsWin && !S.settingsWin.isDestroyed() && e.sender === S.settingsWin.webContents) settingsCommands[name]?.(arg); // it can only change settings
+  else if (S.settingsWin && !S.settingsWin.isDestroyed() && e.sender === S.settingsWin.webContents) Settings.settingsCommands[name]?.(arg); // it can only change settings
 });
 
 // A saved tab's title for a menu, cut to `max` characters.
@@ -1986,7 +1987,7 @@ function showWindowMenu(w) {
 function appItems(withServices) {
   return [
     { role: 'about' },
-    { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: showSettings },
+    { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: Settings.showSettings },
     // macOS asks the user to confirm; the menu is rebuilt when the app becomes active again.
     app.isDefaultProtocolClient('https')
       ? { label: 'Bastion Is Your Default Browser', enabled: false }
@@ -3508,51 +3509,6 @@ async function showActiveModeMenu(w) {
   const r = await w.win.webContents.executeJavaScript("(() => { const r = document.getElementById('mode')?.getBoundingClientRect(); return r && [r.left, r.bottom + 4]; })()").catch(() => null);
   if (live(w)) showModeMenu(w, r ? { x: r[0], y: r[1] } : null);
 }
-// ---------- Settings window (⌘,) ----------
-// One place for the app-wide settings that also sit in menus and the Guard panel's "All sites". A change applies at once.
-const settingsState = () => ({
-  isDefault: app.isDefaultProtocolClient('https'), canUpdate: !!Updater.UPDATE_REPO, updateChecks: S.store.updateChecks,
-  verticalTabs: S.store.verticalTabs, showBar: S.store.showBar, ytPlayer: S.store.ytPlayer, shields: { ...SHIELD_DEFAULTS, ...S.store.shieldDefaults },
-});
-const sendSettings = () => { if (S.settingsWin && !S.settingsWin.isDestroyed()) S.settingsWin.webContents.send('edit', settingsState()); };
-function showSettings() {
-  if (S.settingsWin && !S.settingsWin.isDestroyed()) return S.settingsWin.show();
-  S.settingsWin = new BrowserWindow({ width: 560, height: 640, minWidth: 460, minHeight: 360, title: 'Settings', show: false, fullscreenable: false,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1d20' : '#f2f2f4',
-    webPreferences: { preload: path.join(__dirname, 'ui', 'preload.js'), sandbox: true, contextIsolation: true } });
-  S.settingsWin.setMenuBarVisibility(false);
-  S.settingsWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  S.settingsWin.webContents.on('will-navigate', (e) => e.preventDefault()); // it only ever shows settings.html
-  S.settingsWin.loadFile(path.join(__dirname, 'ui', 'settings.html'));
-  S.settingsWin.webContents.once('did-finish-load', () => { sendSettings(); S.settingsWin.show(); });
-  S.settingsWin.on('focus', sendSettings); // a menu may have changed something meanwhile
-  S.settingsWin.on('closed', () => { S.settingsWin = null; });
-}
-const YT_VALUES = [true, 'ask', false];
-const settingsCommands = {
-  set: ({ key, value } = {}) => {
-    if (key === 'updateChecks' && typeof value === 'boolean') { S.store.updateChecks = value; saveStore(); }
-    else if (key === 'showBar' && typeof value === 'boolean') { if (value !== S.store.showBar) commands.toggleBar(); }
-    else if (key === 'verticalTabs' && typeof value === 'boolean') { if (value !== S.store.verticalTabs) commands.toggleVerticalTabs(); }
-    else if (key === 'ytPlayer' && YT_VALUES.includes(value)) { S.store.ytPlayer = value; saveStore(); }
-    else return;
-    buildMenu(); // its checkboxes show these too
-    sendSettings();
-  },
-  setShield: ({ key, value } = {}) => {
-    if (!(key in SHIELD_DEFAULTS) || typeof value !== typeof SHIELD_DEFAULTS[key]) return;
-    if ({ ads: ['aggressive', 'standard', 'allow'], cookies: ['cross', 'all', 'allow'] }[key]?.includes(value) === false) return;
-    S.store.shieldDefaults = { ...S.store.shieldDefaults, [key]: value };
-    saveStore();
-    sendState(); // the Guard panel shows the defaults
-    sendSettings();
-  },
-  makeDefault: () => { app.setAsDefaultProtocolClient('http'); app.setAsDefaultProtocolClient('https'); setTimeout(() => { buildMenu(); sendSettings(); }, 1500); }, // macOS asks first
-  checkForUpdates: () => Updater.checkForUpdates(true),
-  importBrowserData: () => importBrowserData(frontWindow()),
-  importPasswords: () => importPasswords(frontWindow()),
-};
-
 // ---------- import (see importers.js) ----------
 // Bookmarks go into a new "Imported from …" folder; history merges in, newest first (not in private windows' profiles,
 // which keep none). Another browser's history is read from a copy, so it can stay open.
@@ -3658,5 +3614,6 @@ app.on('before-quit', () => { saveSession(); S.quitting = true; saveStore(); sav
 app.on('window-all-closed', () => app.quit());
 app.on('will-quit', stopTor);
 Object.assign(module.exports, {
-  PROFILE, live, saveStore, onBeforeSendHeaders, createTab, showToast, hideView, buildMenu, frontWindow
+  PROFILE, live, saveStore, SHIELD_DEFAULTS, onBeforeSendHeaders, createTab, showToast, hideView, sendState, commands,
+  buildMenu, frontWindow, importBrowserData, importPasswords
 });
