@@ -21,4 +21,4 @@ const storePath = () => path.join(app.getPath('userData'), 'shields.json');
 const loadStore = () => { S.store = { ...S.store, ...loadJson(storePath(), {}) }; };
 const saveStore = () => writeJson(storePath(), S.store);
 
-Object.assign(module.exports, { writeJson, loadJson, dataFile, readJson, loadStore, saveStore });
+Object.assign(module.exports, { storePath, writeJson, loadJson, dataFile, readJson, loadStore, saveStore });

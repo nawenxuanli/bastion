@@ -18,6 +18,7 @@ const Private = require('./private');
 const Player = require('./player');
 const Updater = require('./updater');
 const Archives = require('./archives');
+const Settings = require('./settings');
 // These register IPC and app event handlers when loaded, though main.js calls nothing in them.
 require('./commands');
 require('./profiles');
@@ -32,6 +33,7 @@ app.on('open-file', (e, file) => { e.preventDefault(); if (/\.webarchive$/i.test
 app.userAgentFallback = app.userAgentFallback.replace(/ (Electron|bastion-browser)\/\S+/g, '');
 
 app.whenReady().then(async () => {
+  const firstRun = !require('fs').existsSync(Files.storePath()); // no settings saved yet: a new install or a new profile
   Files.loadStore();
   S.bookmarks = Files.readJson('bookmarks.json');
   S.folders = B.migrateFolders(Files.readJson('folders.json'));
@@ -62,6 +64,7 @@ app.whenReady().then(async () => {
   if (!opened.length) Win.createWindow({ tabs: [] }, urls.length + opens.length > 0);
   for (const u of urls) Tabs.createTab([...Win.windows][0], u);
   for (const open of opens) open();
+  if (firstRun) { Files.saveStore(); Settings.showSettings('welcome'); } // saved now, so it shows once even if Bastion doesn't quit cleanly
 });
 
 // Save all windows before they start closing, so quitting brings every window back.
