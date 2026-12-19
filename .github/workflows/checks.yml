@@ -1,0 +1,25 @@
+# On every pull request and push to main: syntax, unit tests, and the end-to-end test of the real app (test/smoke.mjs).
+name: Checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Syntax
+        run: for f in *.js ui/*.js build/*.js; do node --check "$f" || exit 1; done
+      - name: Unit tests
+        run: npm test
+      - name: End-to-end
+        run: npm run smoke

@@ -1,0 +1,85 @@
+// End-to-end check of the real app: node test/smoke.mjs (npm run smoke). Starts Bastion with a throwaway profile and
+// download folder, drives it over the DevTools protocol, and checks a page loads, Guard blocks a tracker, a download
+// arrives intact, a failed load shows an error page, and tabs come back after a crash. Needs no network.
+import { spawn } from 'node:child_process';
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bastion-smoke-'));
+const dl = path.join(tmp, 'downloads');
+fs.mkdirSync(dl);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const file = crypto.randomBytes(300_000);
+let failed = 0;
+const check = (name, ok, detail = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? ` (${detail})` : ''}`); if (!ok) failed++; };
+
+const server = http.createServer((req, res) => {
+  if (req.url === '/file.bin') { res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment; filename="smoke.bin"' }); return res.end(file); }
+  res.writeHead(200, { 'Content-Type': 'text/html' });
+  res.end(`<!doctype html><title>Smoke Page</title><p>needle</p><a id="dl" href="/file.bin">file</a>
+    <script src="https://www.google-analytics.com/analytics.js"></script>`); // a known tracker: Guard blocks it before any network
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const site = `http://127.0.0.1:${server.address().port}`;
+const port = 9400 + Math.floor(Math.random() * 400);
+const closed = await new Promise((r) => { const s = http.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); }); // free: nothing listens
+
+const electron = path.join(root, 'node_modules', '.bin', 'electron');
+const start = (...urls) => spawn(electron, ['.', `--user-data-dir=${path.join(tmp, 'profile')}`, `--remote-debugging-port=${port}`, ...urls],
+  { cwd: root, env: { ...process.env, BASTION_DOWNLOAD_DIR: dl }, stdio: 'ignore' });
+async function targets() { try { return await (await fetch(`http://127.0.0.1:${port}/json`)).json(); } catch { return []; } }
+async function waitFor(fn, ms = 30_000) { const end = Date.now() + ms; let v; while (Date.now() < end) { if ((v = await fn())) return v; await sleep(300); } return v; }
+async function attach(match) {
+  const t = await waitFor(async () => (await targets()).find((x) => x.type === 'page' && match(x.url)));
+  if (!t) return null;
+  const ws = new WebSocket(t.webSocketDebuggerUrl);
+  await new Promise((r) => (ws.onopen = r));
+  let id = 0; const wait = {};
+  ws.onmessage = (m) => { const d = JSON.parse(m.data); wait[d.id]?.(d.result); };
+  const send = (method, params = {}) => new Promise((r) => { const n = ++id; wait[n] = r; ws.send(JSON.stringify({ id: n, method, params })); });
+  const ev = async (e) => (await send('Runtime.evaluate', { expression: e, returnByValue: true }))?.result?.value;
+  return { t, send, ev, close: () => ws.close() };
+}
+
+let app = start(`${site}/page`);
+try {
+  const page = await attach((u) => u.startsWith(site));
+  check('page loads', (await waitFor(() => page?.ev('document.title'))) === 'Smoke Page');
+
+  const ui = await attach((u) => u.includes('/ui/index.html'));
+  const badge = await waitFor(async () => Number(await ui?.ev("document.getElementById('badge').textContent")) || 0, 10_000);
+  check('Guard blocks the tracker', badge >= 1, `badge ${badge}`);
+
+  await page.ev("document.getElementById('dl').click()");
+  const got = await waitFor(() => fs.existsSync(path.join(dl, 'smoke.bin')) && fs.statSync(path.join(dl, 'smoke.bin')).size === file.length, 15_000);
+  check('download arrives intact', got && fs.readFileSync(path.join(dl, 'smoke.bin')).equals(file));
+
+  await page.send('Page.navigate', { url: `http://127.0.0.1:${closed}/` });
+  const errText = await waitFor(async () => { const p = await attach((u) => u.startsWith(`http://127.0.0.1:${closed}`)); const t = await p?.ev('document.body.innerText'); p?.close(); return /isn't answering/.test(t || '') && t; });
+  check('failed load shows an error page', !!errText);
+  await page.send('Page.navigate', { url: `${site}/page` });
+  await waitFor(async () => (await page.ev('document.title')) === 'Smoke Page');
+  page.close(); ui?.close();
+
+  await sleep(2500); // the session is saved about a second after a change
+  app.kill('SIGKILL');
+  await waitFor(async () => !(await targets()).length, 10_000);
+  app = start();
+  const back = await attach((u) => u.startsWith(`${site}/page`));
+  check('tabs come back after a crash', !!back);
+  back?.close();
+} catch (e) {
+  check('no unexpected error', false, e.message);
+} finally {
+  app.kill('SIGKILL');
+  server.close();
+  await sleep(500);
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+console.log(failed ? `${failed} failed` : 'smoke: all passed');
+process.exit(failed ? 1 : 0);
