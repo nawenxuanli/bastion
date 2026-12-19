@@ -4,6 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const S = require('./state');
 const Win = require('./windows');
+const Tabs = require('./tabs');
 const Main = require('./main');
 
 // Files go straight to ~/Downloads. The toolbar's download button appears with the first download (or while the tab
@@ -112,7 +113,7 @@ async function showDownloadsMenu(w, at) {
       { label: 'Remove from List', click: () => { S.downloads = S.downloads.filter((x) => x !== d); sendDownloads(); } },
     ] };
   });
-  const pdf = w.tabs.get(w.activeId)?.pdf && Main.active(w);
+  const pdf = w.tabs.get(w.activeId)?.pdf && Tabs.active(w);
   Menu.buildFromTemplate([
     ...(pdf ? [{ label: 'Save PDF to Downloads', click: () => pdf.isDestroyed() || pdf.downloadURL(pdf.getURL()) }, { type: 'separator' }] : []),
     ...(items.length ? items : [{ label: 'No downloads', enabled: false }]),

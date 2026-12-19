@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, session, screen, Menu, dialog, webContents, clipboard, nativeImage, powerMonitor, nativeTheme, protocol } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, session, Menu, dialog, webContents, clipboard, nativeImage, powerMonitor, nativeTheme, protocol } = require('electron');
 // bastion://player/<id>: the YouTube player page (see "YouTube player"). Standard and secure, so it can embed YouTube.
 protocol.registerSchemesAsPrivileged([{ scheme: 'bastion', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 const path = require('path');
@@ -14,6 +14,7 @@ const Guard = require('./guard');
 const Data = require('./data');
 const Wallpaper = require('./wallpaper');
 const Tabs = require('./tabs');
+const Groups = require('./groups');
 const Autofill = require('./autofill');
 const Downloads = require('./downloads');
 const Private = require('./private');
@@ -23,260 +24,6 @@ const Updater = require('./updater');
 const Settings = require('./settings');
 const Import = require('./import');
 const Archives = require('./archives');
-
-// ---------- tab groups ----------
-// Tabs side by side under a named, coloured label; clicking the label collapses or expands the group.
-// tab.group = the group's id; w.groups: id -> { name, color, collapsed }. Saved with the window's session.
-// Colours must match the [data-color] rules in ui/style.css.
-const GROUP_COLORS = { grey: '#9a9ba2', blue: '#5b8def', red: '#e5534b', yellow: '#d4a72c', green: '#4fbf8a', pink: '#e06ca5', purple: '#a371f7', cyan: '#39c5cf', orange: '#fb6a2c' };
-let groupSeq = 0;
-const groupTabIds = (w, g) => [...w.tabs].filter(([, t]) => t.group === g).map(([id]) => id);
-const groupLabel = (w, g) => w.groups.get(g)?.name || `Unnamed group (${groupTabIds(w, g).length} tab${groupTabIds(w, g).length === 1 ? '' : 's'})`;
-// Put tab `id` back in the strip at `pos`.
-function placeTab(w, id, t, pos) {
-  const all = [...w.tabs].filter(([k]) => k !== id);
-  all.splice(Math.max(0, Math.min(pos, all.length)), 0, [id, t]);
-  w.tabs.clear();
-  for (const [k, v] of all) w.tabs.set(k, v);
-}
-// Into group g (as its last tab), or out of any group (null: just after the one it was in).
-function setTabGroup(id, g) {
-  const t = Win.tabOf(id);
-  if (!t || t.pinned || (g && !t.w.groups.has(g))) return;
-  const { w } = t, from = t.group;
-  const anchor = groupTabIds(w, g || from).filter((x) => x !== id).at(-1);
-  t.group = g || undefined;
-  if (anchor !== undefined) placeTab(w, id, t, [...w.tabs.keys()].filter((k) => k !== id).indexOf(anchor) + 1);
-  Tabs.sortPinned(w);
-  sendState(w);
-}
-function newGroup(id) {
-  const t = Win.tabOf(id);
-  if (!t || t.pinned) return;
-  const used = new Set([...t.w.groups.values()].map((x) => x.color));
-  const g = `g${Date.now().toString(36)}${(groupSeq++).toString(36)}`;
-  t.w.groups.set(g, { name: '', color: Object.keys(GROUP_COLORS).find((c) => !used.has(c)) || 'grey', collapsed: false });
-  setTabGroup(id, g);
-  renameGroupInline(t.w, g);
-}
-// The group label turns into a text field in the tab strip (ui/app.js).
-const renameGroupInline = (w, g) => { if (Win.live(w)) w.win.webContents.executeJavaScript(`editGroupName(${JSON.stringify(g)})`).catch(() => {}); };
-// Collapsing the group the active tab is in moves to the nearest tab outside it (a new one if there's none).
-function toggleGroup(w, g) {
-  const x = w.groups.get(g);
-  if (!x) return;
-  x.collapsed = !x.collapsed;
-  if (x.collapsed && w.tabs.get(w.activeId)?.group === g) {
-    const ids = [...w.tabs.keys()], inside = groupTabIds(w, g);
-    const next = ids.slice(ids.indexOf(inside.at(-1)) + 1).find((k) => !w.tabs.get(k).group || !w.groups.get(w.tabs.get(k).group).collapsed)
-      ?? ids.slice(0, ids.indexOf(inside[0])).reverse().find((k) => !w.tabs.get(k).group || !w.groups.get(w.tabs.get(k).group).collapsed);
-    if (next !== undefined) activate(next); else Tabs.createTab(w);
-  }
-  sendState(w);
-}
-function newTabInGroup(w, g) {
-  if (!w.groups.has(g)) return;
-  w.groups.get(g).collapsed = false;
-  const id = Tabs.createTab(w);
-  w.tabs.get(id).group = g;
-  placeTab(w, id, w.tabs.get(id), [...w.tabs.keys()].filter((k) => k !== id).indexOf(groupTabIds(w, g).filter((k) => k !== id).at(-1)) + 1);
-  Tabs.sortPinned(w);
-  sendState(w);
-}
-function ungroup(w, g) {
-  for (const id of groupTabIds(w, g)) w.tabs.get(id).group = undefined;
-  w.groups.delete(g);
-  sendState(w);
-}
-function closeGroup(w, g) {
-  const ids = groupTabIds(w, g);
-  let keep = [...w.tabs.keys()].find((k) => !ids.includes(k));
-  if (keep === undefined) { keep = Tabs.createTab(w); }
-  closeTabs(keep, ids);
-}
-// Small coloured dots for the group menus (12pt, drawn at 2x).
-const swatches = new Map();
-function swatch(color) {
-  if (!swatches.has(color)) {
-    const hex = GROUP_COLORS[color] || GROUP_COLORS.grey, n = 24, buf = Buffer.alloc(n * n * 4);
-    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
-    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
-      if (Math.hypot(x + 0.5 - n / 2, y + 0.5 - n / 2) > n / 2 - 1) continue;
-      buf.set([b, g, r, 255], (y * n + x) * 4); // BGRA
-    }
-    swatches.set(color, nativeImage.createFromBitmap(buf, { width: n, height: n, scaleFactor: 2 }));
-  }
-  return swatches.get(color);
-}
-// Right-click a group's label.
-function groupMenu(w, g, at) {
-  const x = w.groups.get(g);
-  if (!x || !Win.live(w)) return;
-  Menu.buildFromTemplate([
-    { label: 'Rename Group…', click: () => renameGroupInline(w, g) },
-    { label: 'Color', submenu: Object.keys(GROUP_COLORS).map((c) => ({ label: c[0].toUpperCase() + c.slice(1), icon: swatch(c), type: 'checkbox', checked: x.color === c, click: () => { x.color = c; sendState(w); } })) },
-    { label: 'New Tab in Group', click: () => newTabInGroup(w, g) },
-    { label: x.collapsed ? 'Expand Group' : 'Collapse Group', click: () => toggleGroup(w, g) },
-    { type: 'separator' },
-    { label: 'Ungroup', click: () => ungroup(w, g) },
-    { label: 'Close Group', click: () => closeGroup(w, g) },
-  ]).popup({ window: w.win, ...at });
-}
-// The tab menu's group items.
-function tabGroupItems(t, id) {
-  if (t.pinned) return [];
-  const others = [...t.w.groups].filter(([g]) => g !== t.group);
-  return [
-    { label: 'Add Tab to New Group', click: () => newGroup(id) },
-    ...(others.length ? [{ label: 'Add Tab to Group', submenu: others.map(([g, x]) => ({ label: groupLabel(t.w, g), icon: swatch(x.color), click: () => setTabGroup(id, g) })) }] : []),
-    ...(t.group ? [{ label: 'Remove from Group', click: () => setTabGroup(id, null) }] : []),
-  ];
-}
-
-// Pinning puts the tab at the end of the pinned group; unpinning puts it first after that group.
-function togglePin(id) {
-  const t = Win.tabOf(id);
-  if (!t) return;
-  const { tabs } = t.w;
-  tabs.delete(id);
-  t.pinned = !t.pinned;
-  tabs.set(id, t);
-  const all = [...tabs];
-  all.splice([...tabs.values()].filter((x) => x.pinned && x !== t).length, 0, all.pop());
-  tabs.clear();
-  for (const [k, v] of all) tabs.set(k, v);
-  Tabs.sortPinned(t.w); // a pinned tab leaves its group
-  sendState(t.w);
-}
-
-// Tabs not looked at for this long are unloaded to free memory, and reload when clicked (like restored tabs).
-const UNLOAD_AFTER_MS = Number(process.env.BASTION_UNLOAD_MS) || 30 * 60 * 1000; // env var only to test quickly
-const canUnload = (id) => { const t = Win.tabOf(id); return !!t && !t.later && id !== t.w.activeId && !Win.isNewTab(t.view.webContents.getURL()); };
-function unloadTab(id, manual) {
-  const t = Win.tabOf(id);
-  if (!canUnload(id)) return;
-  const { w } = t;
-  const wc = t.view.webContents;
-  if (!manual && (wc.isCurrentlyAudible() || wc.isLoading())) return; // keep music/video playing
-  const s = Tabs.navState(t);
-  if (!s.entries.length) return;
-  const pos = [...w.tabs.keys()].indexOf(id);
-  const title = wc.getTitle();
-  w.win.contentView.removeChildView(t.view);
-  wc.close(); // ends its renderer process if no other tab shares it
-  w.tabs.delete(id);
-  const fresh = w.tabs.get(Tabs.createTab(w, null, { ...s, pinned: t.pinned, group: t.group }, true));
-  fresh.favicon = t.favicon || fresh.favicon;
-  fresh.view.webContents.setAudioMuted(wc.isAudioMuted()); // stays muted after it reloads
-  if (title && s.entries[s.index]) s.entries[s.index].title = title; // show the latest title
-  Tabs.moveNewestTabTo(w, pos);
-  sendState(w);
-}
-setInterval(() => {
-  const now = Date.now();
-  for (const [id, t] of Win.allTabs()) if (id !== t.w.activeId && now - t.lastActive > UNLOAD_AFTER_MS) unloadTab(id);
-}, Math.min(60 * 1000, UNLOAD_AFTER_MS));
-
-function activate(id) {
-  const t = Win.tabOf(id);
-  if (!t) return;
-  const { w } = t;
-  const prev = w.tabs.get(w.activeId);
-  if (prev) prev.lastActive = Date.now();
-  if (prev !== t) Tabs.closeFind(w); // the find bar searches one tab
-  if (t.crashed) { t.crashed = false; t.view.webContents.reload(); } // crashed while in the background: reload on return
-  w.activeId = id;
-  if (t.group && w.groups.get(t.group)?.collapsed) w.groups.get(t.group).collapsed = false; // a tab shows: its group opens
-  if (t.later) { Tabs.restoreInto(t.view.webContents, t.later); t.later = null; }
-  t.lastActive = Date.now();
-  if (w.editView) hideOverlays(w);
-  for (const [tid, x] of w.tabs) x.view.setVisible(tid === id);
-  layout(w);
-  showReader(w);
-  sendState(w);
-}
-
-function closeTab(id) {
-  const tab = Win.tabOf(id);
-  if (!tab) return;
-  const { w } = tab;
-  const ids = [...w.tabs.keys()];
-  const idx = ids.indexOf(id);
-  const s = Tabs.navState(tab);
-  if (s.entries.length && !Win.isNewTab(s.entries[s.index]?.url || '')) {
-    const list = Private.isPrivate(w) ? w.closed : S.closedTabs; // a private window keeps its own, in memory only
-    list.push({ ...s, pos: idx, pinned: !!tab.pinned });
-    if (list.length > 25) list.shift();
-    if (!Private.isPrivate(w)) Data.saveClosedTabs();
-  }
-  w.win.contentView.removeChildView(tab.view);
-  tab.view.webContents.close();
-  w.tabs.delete(id);
-  Tabs.sortPinned(w); // drops its group if it was the last tab in it
-  if (!w.tabs.size) return w.win.close();
-  if (id === w.activeId) activate(ids[idx + 1] ?? ids[idx - 1]);
-  else sendState(w);
-}
-
-// A video's fullscreen on macOS: the window, kept out of macOS fullscreen (see watchFullscreen), is stretched over the
-// whole screen above the menu bar and Dock at once. macOS's own fullscreen shows black for half a second each way while it
-// animates, and simple fullscreen stops mouse moves reaching the page (a hidden video cursor stays hidden until a click).
-function coverScreen(w) {
-  w.coverBounds = w.win.getBounds();
-  w.win.setWindowButtonVisibility(false);
-  w.win.setAlwaysOnTop(true, 'screen-saver');
-  w.win.setBounds(screen.getDisplayMatching(w.coverBounds).bounds);
-}
-function uncoverScreen(w) {
-  w.videoCover = false;
-  if (w.coverBounds) {
-    w.win.setAlwaysOnTop(false);
-    w.win.setBounds(w.coverBounds);
-    w.win.setWindowButtonVisibility(true);
-    w.coverBounds = null;
-  }
-  w.win.setFullScreenable(true);
-}
-
-// Black behind the page, so the light window colour doesn't show while macOS animates.
-function startHtmlFull(w, id) {
-  if (w.htmlFull === id) return;
-  w.htmlFull = id;
-  w.win.setBackgroundColor('#000');
-  hideOverlays(w);
-  layout(w);
-}
-function endHtmlFull(w) {
-  clearTimeout(w.htmlExit);
-  w.htmlExit = null;
-  w.htmlFull = null;
-  w.htmlEntered = false;
-  if (!Win.live(w)) return;
-  if (w.videoCover) uncoverScreen(w);
-  w.win.setBackgroundColor(windowColor(w.kind));
-  layout(w);
-}
-
-function layout(w) {
-  const tab = w.tabs.get(w.activeId);
-  if (!tab || !Win.live(w)) return;
-  const [width, h] = w.win.getContentSize();
-  if (w.htmlFull === w.activeId) return tab.view.setBounds({ x: 0, y: 0, width, height: h });
-  const top = Win.uiTop() + (S.store.showBar ? Win.BAR_HEIGHT : 0);
-  const left = Win.sideWidth();
-  tab.view.setBounds({ x: left, y: top, width: Math.max(0, width - left - (w.panel ? Win.PANEL_WIDTH : 0)), height: h - top });
-  if (w.readerView) w.readerView.setBounds(tab.view.getBounds());
-}
-
-const active = (w) => w?.tabs.get(w.activeId)?.view.webContents;
-
-function toUrl(input) {
-  const s = input.trim();
-  if (/^[a-z][\w+.-]*:\/\//i.test(s) || /^(about|data):/i.test(s)) return s;
-  if (/^localhost(:\d+)?(\/|$)/.test(s)) return 'http://' + s;
-  if (!/\s/.test(s) && /^[^/]+\.[a-z]{2,}(:\d+)?(\/.*)?$/i.test(s)) return 'https://' + s;
-  return Win.SEARCH + encodeURIComponent(s);
-}
 
 // ---------- reading mode ----------
 // Mozilla Readability (as in Firefox's Reader View) reads a copy of the page, inside a function so it leaves nothing
@@ -522,7 +269,7 @@ function duplicateTab(id) {
   w.tabs.get(newId).group = t.group;
   Tabs.moveNewestTabTo(w, [...w.tabs.keys()].indexOf(id) + 1);
   Tabs.sortPinned(w);
-  activate(newId);
+  Tabs.activate(newId);
 }
 
 // Switch to `keep` first if the active tab is going, so closing never loads unloaded tabs in between.
@@ -530,8 +277,8 @@ function duplicateTab(id) {
 function closeTabs(keep, ids) {
   const t = Win.tabOf(keep);
   if (!t) return;
-  if (ids.includes(t.w.activeId)) activate(keep);
-  for (const id of [...ids].reverse()) closeTab(id);
+  if (ids.includes(t.w.activeId)) Tabs.activate(keep);
+  for (const id of [...ids].reverse()) Tabs.closeTab(id);
 }
 // Pinned tabs are left out of bulk closing.
 const unpinned = (w, ids) => ids.filter((x) => !w.tabs.get(x).pinned);
@@ -584,9 +331,9 @@ function moveTabToNewWindow(id) {
   t.pinned = false; // a pinned tab alone in a window would be just an icon
   t.group = undefined;
   Tabs.sortPinned(from);
-  if (id === from.activeId) activate(ids[idx + 1] ?? ids[idx - 1]);
+  if (id === from.activeId) Tabs.activate(ids[idx + 1] ?? ids[idx - 1]);
   else sendState(from);
-  activate(id);
+  Tabs.activate(id);
 }
 
 // at: { x, y } in the window, or omitted for the mouse position.
@@ -600,10 +347,10 @@ function tabMenu(id, at) {
   const marked = S.bookmarks.some((b) => b.url === url);
   Menu.buildFromTemplate([
     { label: 'New Tab to the Right', click: () => newTabRightOf(id) },
-    ...tabGroupItems(t, id),
+    ...Groups.tabGroupItems(t, id),
     { label: 'Reload Tab', click: () => reloadTab(id) },
     { type: 'separator' },
-    { label: t.pinned ? 'Unpin Tab' : 'Pin Tab', click: () => togglePin(id) },
+    { label: t.pinned ? 'Unpin Tab' : 'Pin Tab', click: () => Tabs.togglePin(id) },
     { label: t.view.webContents.isAudioMuted() ? 'Unmute Tab' : 'Mute Tab', click: () => toggleMute(id) },
     { label: 'Duplicate Tab', click: () => duplicateTab(id) },
     { label: 'Move Tab to New Window', enabled: w.tabs.size > 1, click: () => moveTabToNewWindow(id) },
@@ -611,9 +358,9 @@ function tabMenu(id, at) {
     marked
       ? { label: 'Remove Bookmark', click: () => commands.removeBookmark(url, w) }
       : { label: 'Bookmark Tab', enabled: /^https?:/.test(url), click: () => Data.applyBookmarks(B.addBookmark(Data.bmState(), url, t.later ? page.title : t.view.webContents.getTitle())) },
-    { label: 'Unload Tab', enabled: canUnload(id), click: () => unloadTab(id, true) },
+    { label: 'Unload Tab', enabled: Tabs.canUnload(id), click: () => Tabs.unloadTab(id, true) },
     { type: 'separator' },
-    { label: 'Close Tab', click: () => closeTab(id) },
+    { label: 'Close Tab', click: () => Tabs.closeTab(id) },
     { label: 'Close Other Tabs', enabled: otherTabs(w, id).length > 0, click: () => closeTabs(id, otherTabs(w, id)) },
     { label: 'Close Tabs to the Right', enabled: tabsRightOf(w, id).length > 0, click: () => closeTabs(id, tabsRightOf(w, id)) },
     { type: 'separator' },
@@ -770,15 +517,15 @@ const ask = (w, message, detail, ok) =>
 
 // Every command gets the window it came from as `w`.
 const commands = {
-  go: (input, w) => { hideOverlays(w); active(w)?.loadURL(toUrl(input)); },
+  go: (input, w) => { hideOverlays(w); Tabs.active(w)?.loadURL(Tabs.toUrl(input)); },
   suggest: (arg, w) => { if (!arg && w.suggestView.webContents.isFocused()) return; showSuggestions(w, arg); },
   suggestSelect: (i, w) => w.suggestView.webContents.send('suggestions', { items: w.suggestions, selected: i }),
-  back: (_, w) => active(w)?.navigationHistory.goBack(),
-  forward: (_, w) => active(w)?.navigationHistory.goForward(),
-  reload: (_, w) => active(w)?.reload(),
-  stop: (_, w) => active(w)?.stop(),
+  back: (_, w) => Tabs.active(w)?.navigationHistory.goBack(),
+  forward: (_, w) => Tabs.active(w)?.navigationHistory.goForward(),
+  reload: (_, w) => Tabs.active(w)?.reload(),
+  stop: (_, w) => Tabs.active(w)?.stop(),
   reader: (_, w) => toggleReader(w),
-  home: (_, w) => active(w)?.loadFile(Win.NEWTAB, { query: Data.newTabQuery(w) }),
+  home: (_, w) => Tabs.active(w)?.loadFile(Win.NEWTAB, { query: Data.newTabQuery(w) }),
   newTab: (url, w) => Tabs.createTab(w, url),
   newWindow: (_, w) => createWindow(besides(w)),
   // i: which closed window (index into closedWindows); default the newest.
@@ -795,7 +542,7 @@ const commands = {
     Data.saveClosedWindows();
     for (const snap of all) createWindow(snap);
   },
-  closeTab: (id, w) => closeTab(id ?? w.activeId),
+  closeTab: (id, w) => Tabs.closeTab(id ?? w.activeId),
   // i: which closed tab (index into closedTabs); default the newest.
   // ⇧⌘T in a private or Tor window reopens that window's own closed tabs; a pick from the History menu (i) is a normal one.
   reopenTab: (i, w) => {
@@ -807,7 +554,7 @@ const commands = {
     const id = Tabs.createTab(w, null, { entries: t.entries, index: t.index, pinned: t.pinned });
     Tabs.moveNewestTabTo(w, t.pos);
     Tabs.sortPinned(w);
-    activate(id);
+    Tabs.activate(id);
   },
   // ⌥⇧⌘T: ⇧⌘T until none are left (newest first, so each goes back where it was); a
   // private or Tor window reopens its own.
@@ -842,7 +589,7 @@ const commands = {
     Data.saveClosedTabs();
     Data.saveClosedWindows();
   },
-  activate: (id) => activate(id),
+  activate: (id) => Tabs.activate(id),
   tabSearch: (_, w) => showTabSearch(w),
   tabSearchHide: (_, w) => hideView(w, w.tabSearchView),
   // the popup only lists tabs of its own window's kind, so a private one never reaches a normal tab
@@ -850,19 +597,19 @@ const commands = {
     const t = Win.tabOf(id);
     hideView(w, w.tabSearchView);
     if (t?.w.kind !== w.kind) return;
-    activate(id);
+    Tabs.activate(id);
     t.w.win.focus();
   },
   tabSearchClose: (id, w) => {
-    if (Win.tabOf(id)?.w.kind === w.kind) closeTab(id);
+    if (Win.tabOf(id)?.w.kind === w.kind) Tabs.closeTab(id);
     if (Win.live(w)) w.tabSearchView.webContents.send('tab-search', tabSearchItems(w, false));
   },
   tabSearchReopen: (i, w) => { hideView(w, w.tabSearchView); commands.reopenTab(i, w); },
   cycle: (dir, w) => {
     const ids = [...w.tabs.keys()];
-    activate(ids[(ids.indexOf(w.activeId) + dir + ids.length) % ids.length]);
+    Tabs.activate(ids[(ids.indexOf(w.activeId) + dir + ids.length) % ids.length]);
   },
-  toggleGroup: (g, w) => toggleGroup(w, g),
+  toggleGroup: (g, w) => Groups.toggleGroup(w, g),
   // A tab dragged in the strip (ui/app.js): `index` is its new place among the other tabs, `group` the group it joins
   // (null: none); `detach` gives it a window of its own.
   moveTab: ({ id, index, group, detach } = {}, w) => {
@@ -870,27 +617,27 @@ const commands = {
     if (!t || !Number.isInteger(index)) return;
     if (detach) return w.tabs.size > 1 && moveTabToNewWindow(id);
     t.group = !t.pinned && w.groups.has(group) ? group : undefined;
-    placeTab(w, id, t, index);
+    Groups.placeTab(w, id, t, index);
     Tabs.sortPinned(w);
     sendState(w);
   },
-  groupMenu: (g, w) => groupMenu(w, g),
+  groupMenu: (g, w) => Groups.groupMenu(w, g),
   renameGroup: ({ id, name } = {}, w) => { const g = w.groups.get(id); if (g) { g.name = String(name ?? '').trim().slice(0, 40); sendState(w); } },
-  toggleBar: () => { S.store.showBar = !S.store.showBar; Files.saveStore(); Win.windows.forEach(layout); sendState(); },
+  toggleBar: () => { S.store.showBar = !S.store.showBar; Files.saveStore(); Win.windows.forEach(Tabs.layout); sendState(); },
   // Vertical tabs, and the sidebar collapsed to icons: for every window, remembered.
-  toggleVerticalTabs: () => { S.store.verticalTabs = !S.store.verticalTabs; Files.saveStore(); Win.windows.forEach((w) => { Win.placeWindowButtons(w); layout(w); hideOverlays(w); }); sendState(); buildMenu(); },
-  toggleTabsCollapsed: () => { S.store.tabsCollapsed = !S.store.tabsCollapsed; Files.saveStore(); Win.windows.forEach(layout); sendState(); },
+  toggleVerticalTabs: () => { S.store.verticalTabs = !S.store.verticalTabs; Files.saveStore(); Win.windows.forEach((w) => { Win.placeWindowButtons(w); Tabs.layout(w); hideOverlays(w); }); sendState(); buildMenu(); },
+  toggleTabsCollapsed: () => { S.store.tabsCollapsed = !S.store.tabsCollapsed; Files.saveStore(); Win.windows.forEach(Tabs.layout); sendState(); },
   togglePanel: (name = 'shields', w) => {
     w.panel = w.panel === name ? null : name;
     if (w.panel) w.win.webContents.focus(); // keys go to the panel (ui/app.js), not the page
-    layout(w);
+    Tabs.layout(w);
     sendState(w);
     Data.sendLists();
   },
-  open: (url, w) => { hideOverlays(w); active(w)?.loadURL(url); },
+  open: (url, w) => { hideOverlays(w); Tabs.active(w)?.loadURL(url); },
   // Star / ⌘D: bookmark the page if needed, then open the editor (name, folder, remove).
   bookmarkPage: (_, w) => {
-    const wc = active(w);
+    const wc = Tabs.active(w);
     const url = wc?.getURL() || '';
     if (!/^https?:/.test(url)) return;
     if (w.editView.getVisible()) return hideView(w, w.editView);
@@ -902,7 +649,7 @@ const commands = {
   downloadAddresses: (text, w) => { hideView(w, w.dlView); Downloads.downloadAddresses(w, String(text || '')); },
   closeDownloadPanel: (_, w) => hideView(w, w.dlView),
   findInPage: ({ text, forward, next }, w) => {
-    const wc = active(w);
+    const wc = Tabs.active(w);
     if (!wc) return;
     w.lastFind = String(text || '');
     if (!w.lastFind) { wc.stopFindInPage('clearSelection'); return; }
@@ -1098,7 +845,7 @@ const commands = {
   // ⌃⇧⌘S (clearCookiesHere): the same, but cookies only.
   clearSiteDataHere: async (cookiesOnly, w) => {
     cookiesOnly = cookiesOnly === true; // from the toolbar UI the argument is whatever it sent
-    const wc = active(w);
+    const wc = Tabs.active(w);
     let url;
     try { url = new URL(wc?.getURL() || ''); } catch { return; }
     if (!/^https?:$/.test(url.protocol)) return;
@@ -1120,7 +867,7 @@ const commands = {
   // { scope: 'site' | 'all', key, value }: one Guard control, for this site or as the default for all sites; reloads the page.
   setShield: ({ scope, key, value }, w) => {
     if (!(key in Guard.SHIELD_DEFAULTS) || typeof value !== typeof Guard.SHIELD_DEFAULTS[key]) return;
-    const host = Guard.hostOf(active(w)?.getURL() || '');
+    const host = Guard.hostOf(Tabs.active(w)?.getURL() || '');
     if (scope === 'all') S.store.shieldDefaults = { ...S.store.shieldDefaults, [key]: value };
     else if (!host) return;
     else {
@@ -1134,13 +881,13 @@ const commands = {
     reloadKeepingPanel(w);
   },
   resetShields: (_, w) => {
-    const host = Guard.hostOf(active(w)?.getURL() || '');
+    const host = Guard.hostOf(Tabs.active(w)?.getURL() || '');
     if (!host) return;
     if (Private.isPrivate(w)) Guard.privateSites.delete(host); else { delete S.store.sites[host]; Files.saveStore(); }
     reloadKeepingPanel(w);
   },
   toggleShields: (_, w) => {
-    const host = Guard.hostOf(active(w)?.getURL() || '');
+    const host = Guard.hostOf(Tabs.active(w)?.getURL() || '');
     if (!host) return;
     if (S.store.allowlist.includes(host)) { S.store.allowlist = S.store.allowlist.filter((h) => h !== host); Files.saveStore(); }
     else if (Private.isPrivate(w)) Guard.privateAllow.has(host) ? Guard.privateAllow.delete(host) : Guard.privateAllow.add(host); // forgotten with the private windows
@@ -1151,7 +898,7 @@ const commands = {
 // Reload the page after a Guard change. The reload pulls focus into the page twice (when it starts, and when the new
 // page commits); give it back both times so the panel's keys (ui/app.js) keep working.
 function reloadKeepingPanel(w) {
-  const wc = active(w);
+  const wc = Tabs.active(w);
   if (!wc) return;
   if (w.win.webContents.isFocused()) {
     const back = () => { if (Win.live(w) && wc.isFocused()) w.win.webContents.focus(); };
@@ -1272,7 +1019,7 @@ function fileItems(getW) {
     { label: 'Open Location', accelerator: 'CmdOrCtrl+L', click: () => { const w = getW(); if (!w) return; w.win.webContents.focus(); w.win.webContents.send('focus-url'); } },
     { label: 'Import Bookmarks and History…', click: () => Import.importBrowserData(getW()) },
     { label: 'Import Passwords…', click: () => Import.importPasswords(getW()) },
-    { label: 'Print…', accelerator: 'CmdOrCtrl+P', click: () => active(getW())?.print({}, () => {}) }, // the macOS dialog's PDF menu saves as PDF
+    { label: 'Print…', accelerator: 'CmdOrCtrl+P', click: () => Tabs.active(getW())?.print({}, () => {}) }, // the macOS dialog's PDF menu saves as PDF
   ];
 }
 
@@ -1404,7 +1151,7 @@ function showHelpMenu(w) {
 // The View menu's commands, acting on the window getW gives.
 function viewItems(getW) {
   const run = (name, arg) => () => { const w = getW(); if (w) commands[name](arg, w); };
-  const zoom = (by) => () => { const wc = active(getW()); if (wc) wc.setZoomLevel(by ? wc.getZoomLevel() + by : 0); };
+  const zoom = (by) => () => { const wc = Tabs.active(getW()); if (wc) wc.setZoomLevel(by ? wc.getZoomLevel() + by : 0); };
   return [
     { label: 'Reload', accelerator: 'CmdOrCtrl+R', click: run('reload') },
     { label: 'Back', accelerator: 'CmdOrCtrl+[', click: run('back') },
@@ -1424,7 +1171,7 @@ function viewItems(getW) {
     { label: 'Zoom Out', accelerator: 'CmdOrCtrl+-', click: zoom(-0.5) },
     { label: 'Actual Size', accelerator: 'CmdOrCtrl+0', click: zoom(0) },
     { label: 'New Tab Wallpaper', submenu: Wallpaper.wallpaperItems(getW) },
-    { label: 'Developer Tools', accelerator: 'Alt+CmdOrCtrl+I', click: () => active(getW())?.openDevTools({ mode: 'detach' }) },
+    { label: 'Developer Tools', accelerator: 'Alt+CmdOrCtrl+I', click: () => Tabs.active(getW())?.openDevTools({ mode: 'detach' }) },
   ];
 }
 
@@ -1561,7 +1308,7 @@ app.whenReady().then(() => nativeTheme.on('updated', () => { for (const w of Win
 
 function createWindow(saved = {}, empty = false, kind = 'normal') {
   const groups = Object.entries(saved.groups && typeof saved.groups === 'object' ? saved.groups : {})
-    .filter(([, g]) => g && typeof g === 'object').map(([id, g]) => [id, { name: String(g.name || '').slice(0, 40), color: g.color in GROUP_COLORS ? g.color : 'grey', collapsed: !!g.collapsed }]);
+    .filter(([, g]) => g && typeof g === 'object').map(([id, g]) => [id, { name: String(g.name || '').slice(0, 40), color: g.color in Groups.GROUP_COLORS ? g.color : 'grey', collapsed: !!g.collapsed }]);
   const w = { kind, ses: Private.sessionFor(kind), closed: [], tabs: new Map(), groups: new Map(groups), activeId: null, panel: null, suggestions: [], openFolder: null, folderRect: null, lastSuggest: null, pending: false };
   w.win = new BrowserWindow({
     width: 1280,
@@ -1588,10 +1335,10 @@ function createWindow(saved = {}, empty = false, kind = 'normal') {
   w.win.on('blur', () => { if (w.coverBounds) w.win.setAlwaysOnTop(false); }); // a fullscreen video doesn't sit over other apps
   // The green button or ⌃⌘F ends the window's fullscreen but not the page's: end that too, so the tabs and toolbar come back.
   w.win.on('leave-full-screen', () => {
-    if (w.htmlExit) endHtmlFull(w); // the page already left: show the tabs now the animation is done
-    else if (w.htmlFull) active(w)?.executeJavaScript('document.exitFullscreen()', true).catch(() => {});
+    if (w.htmlExit) Tabs.endHtmlFull(w); // the page already left: show the tabs now the animation is done
+    else if (w.htmlFull) Tabs.active(w)?.executeJavaScript('document.exitFullscreen()', true).catch(() => {});
   });
-  w.win.on('resize', () => { layout(w); hideOverlays(w); hideView(w, w.toastView); hideView(w, w.tabSearchView); if (w.findView.getVisible()) Tabs.placeFind(w); });
+  w.win.on('resize', () => { Tabs.layout(w); hideOverlays(w); hideView(w, w.toastView); hideView(w, w.tabSearchView); if (w.findView.getVisible()) Tabs.placeFind(w); });
   w.win.on('close', () => { // tabs are still there; closing the last tab saves an empty session
     if (S.quitting || Private.isPrivate(w)) return; // private and Tor windows can't be reopened
     if ([...Win.windows].filter((x) => !Private.isPrivate(x)).length === 1) return Tabs.saveSession();
@@ -1615,7 +1362,7 @@ function createWindow(saved = {}, empty = false, kind = 'normal') {
   if (!empty) {
     const ids = (Array.isArray(saved.tabs) ? saved.tabs : []).map((t) => (t?.entries?.length ? Tabs.createTab(w, null, t, true) : Tabs.createTab(w)));
     Tabs.sortPinned(w);
-    if (ids.length) activate(ids[saved.active] ?? ids[0]);
+    if (ids.length) Tabs.activate(ids[saved.active] ?? ids[0]);
     else Tabs.createTab(w);
   }
   return w;
@@ -1669,6 +1416,6 @@ app.on('before-quit', () => { Tabs.saveSession(); S.quitting = true; Files.saveS
 app.on('window-all-closed', () => app.quit());
 app.on('will-quit', Private.stopTor);
 Object.assign(module.exports, {
-  activate, coverScreen, startHtmlFull, endHtmlFull, active, checkReadable, leaveReader, showToast, offer, hideView,
-  hideOverlays, EDIT_W, EDIT_H, bookmarkMenu, besides, sendState, ask, commands, buildMenu, createWindow, whenWindows
+  checkReadable, leaveReader, showReader, showToast, offer, hideView, hideOverlays, EDIT_W, EDIT_H, bookmarkMenu,
+  closeTabs, besides, sendState, ask, commands, buildMenu, windowColor, createWindow, whenWindows
 });
