@@ -5,6 +5,7 @@ const fs = require('fs');
 const I = require('./importers');
 const S = require('./state');
 const Win = require('./windows');
+const Data = require('./data');
 const Autofill = require('./autofill');
 const Main = require('./main');
 
@@ -21,7 +22,7 @@ async function importBrowserData(w) {
   try {
     if (response < found.length) {
       ({ name } = found[response]);
-      ({ tree, history: imported } = I.readBrowser(found[response], Main.HISTORY_LIMIT));
+      ({ tree, history: imported } = I.readBrowser(found[response], Data.HISTORY_LIMIT));
     } else {
       const pick = await dialog.showOpenDialog(parent, { title: 'Choose a Bookmarks HTML File', properties: ['openFile'], filters: [{ name: 'Bookmarks', extensions: ['html', 'htm'] }] });
       if (pick.canceled || !pick.filePaths[0]) return;
@@ -31,10 +32,10 @@ async function importBrowserData(w) {
   } catch (e) {
     return dialog.showMessageBox(parent, { type: 'warning', message: `Bastion couldn't read ${name || 'that file'}.`, detail: e.message });
   }
-  const b = I.mergeTree(Main.bmState(), tree, `Imported from ${name}`);
-  if (b.added) Main.applyBookmarks(b.state);
-  const h = I.mergeHistory(S.history, imported, Main.HISTORY_LIMIT);
-  if (h.added) { S.history = h.history; Main.saveHistory(); Main.sendLists(); }
+  const b = I.mergeTree(Data.bmState(), tree, `Imported from ${name}`);
+  if (b.added) Data.applyBookmarks(b.state);
+  const h = I.mergeHistory(S.history, imported, Data.HISTORY_LIMIT);
+  if (h.added) { S.history = h.history; Data.saveHistory(); Data.sendLists(); }
   const n = (k, one, many) => `${k.toLocaleString()} ${k === 1 ? one : many}`;
   dialog.showMessageBox(parent, { type: 'info', message: `Imported ${n(b.added, 'bookmark', 'bookmarks')} and ${n(h.added, 'history entry', 'history entries')} from ${name}.`,
     detail: [b.added && `The bookmarks are in the "Imported from ${name}" folder.`, b.skipped && `${n(b.skipped, 'bookmark was', 'bookmarks were')} already saved.`].filter(Boolean).join(' ') });
@@ -63,7 +64,7 @@ async function importPasswords(w) {
     S.passwords.push({ id: Autofill.newId(), origin, username: l.username.slice(0, 500), enc: Autofill.seal(l.password.slice(0, 1000)), created: now, used: 0 });
     added++;
   }
-  if (added) { Autofill.savePasswords(); Main.sendLists(); Main.sendState(); }
+  if (added) { Autofill.savePasswords(); Data.sendLists(); Main.sendState(); }
   const { response } = await dialog.showMessageBox(parent, { type: 'info', buttons: ['Move CSV to Trash', 'Keep It'], defaultId: 0, cancelId: 1,
     message: `Imported ${added.toLocaleString()} password${added === 1 ? '' : 's'}.`,
     detail: `${kept ? `${kept.toLocaleString()} ${kept === 1 ? 'was' : 'were'} already saved and left as they are. ` : ''}The CSV file holds your passwords in plain text, so anyone who opens it can read them. Move it to the Trash, then empty the Trash.` });

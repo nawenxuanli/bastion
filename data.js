@@ -1,0 +1,93 @@
+// Browsing data: bookmarks, history, favicons and closed tabs; saving them and sending them to the UI.
+const B = require('./bookmarks');
+const S = require('./state');
+const Files = require('./files');
+const Win = require('./windows');
+const Autofill = require('./autofill');
+const Private = require('./private');
+const Main = require('./main');
+
+const HISTORY_LIMIT = 5000;
+const saveBookmarks = () => Files.writeJson(Files.dataFile('bookmarks.json'), S.bookmarks);
+const saveFolders = () => Files.writeJson(Files.dataFile('folders.json'), S.folders);
+// Apply a bookmarks.js result, persist it and refresh the UI.
+function applyBookmarks(next) {
+  if (next.bookmarks === S.bookmarks && next.folders === S.folders) return;
+  ({ bookmarks: S.bookmarks, folders: S.folders } = next);
+  saveBookmarks();
+  saveFolders();
+  Main.sendState();
+  sendLists();
+  Main.buildMenu(); // Bookmarks menu lists them
+  // Update new-tab tiles in place: a reload would take focus from the address bar.
+  for (const [, t] of Win.allTabs()) if (Main.isNewTab(t.view.webContents.getURL())) t.view.webContents.executeJavaScript(`renderTiles(${newTabQuery().bm})`).catch(() => {});
+}
+const bmState = () => ({ bookmarks: S.bookmarks, folders: S.folders });
+const saveHistory = () => Files.writeJson(Files.dataFile('history.json'), S.history);
+let historyTimer;
+const saveClosedTabs = () => { Files.writeJson(Files.dataFile('closed-tabs.json'), S.closedTabs); Main.buildMenu(); }; // menu lists them
+const saveClosedWindows = () => { Files.writeJson(Files.dataFile('closed-windows.json'), S.closedWindows); Main.buildMenu(); }; // menu lists them
+const saveHistorySoon = () => { clearTimeout(historyTimer); historyTimer = setTimeout(saveHistory, 2000); };
+
+function recordVisit(url, title) {
+  if (!/^https?:/.test(url) || S.history[0]?.url === url) return;
+  S.history.unshift({ url, title: title || url, time: Date.now() });
+  S.history.length = Math.min(S.history.length, HISTORY_LIMIT);
+  saveHistorySoon();
+  if ([...Win.windows].some((w) => w.panel === 'history')) sendLists();
+}
+
+// Favicons cached locally as data URLs (keyed by hostname), so lists never hit a site or a favicon service.
+let faviconTimer;
+const saveFaviconsSoon = () => { clearTimeout(faviconTimer); faviconTimer = setTimeout(() => Files.writeJson(Files.dataFile('favicons.json'), S.favicons), 2000); };
+
+// shortcut: fetched once per host; a site that changes its icon keeps the old one until favicons.json is deleted.
+async function cacheFavicon(pageUrl, iconUrl) {
+  const host = Main.hostOf(pageUrl);
+  if (!host || !iconUrl || S.favicons[host]) return;
+  let data = iconUrl.startsWith('data:image/') ? iconUrl : '';
+  if (!data && /^https?:/.test(iconUrl)) {
+    try {
+      const res = await S.ses.fetch(iconUrl); // browsing session: same cookies/cache/blocking as the page
+      const type = (res.headers.get('content-type') || '').split(';')[0];
+      if (!res.ok || !type.startsWith('image/')) return;
+      const buf = Buffer.from(await res.arrayBuffer());
+      data = `data:${type};base64,${buf.toString('base64')}`;
+    } catch { return; }
+  }
+  if (!data || data.length > 64e3) return; // skip huge icons
+  S.favicons[host] = data;
+  saveFaviconsSoon();
+  sendLists();
+  Main.buildMenu(); // History and Bookmarks menus show icons
+}
+
+// Only the icons for entries actually shown.
+function iconsFor(entries) {
+  const out = {};
+  for (const e of entries) { const h = Main.hostOf(e.url); if (S.favicons[h]) out[h] = S.favicons[h]; }
+  return out;
+}
+
+function sendLists() {
+  const recent = S.history.slice(0, 1000);
+  const logins = S.passwords.map(({ id, origin, username }) => ({ id, origin, username })); // never the passwords themselves
+  // Labels only: card numbers and full addresses stay in the main process.
+  const addressRows = Autofill.usable(S.addresses).map((a) => ({ id: a.id, title: Autofill.addressLabel(a), sub: [a.data.zip, a.data.country].filter(Boolean).join(' · ') || 'Address' }));
+  const cardRows = Autofill.usable(S.cards).map((c) => ({ id: c.id, title: Autofill.cardLabel(c), sub: c.data.name || 'Card' }));
+  const lists = { bookmarks: S.bookmarks, folders: S.folders, tree: B.folderTree(S.folders), history: recent, passwords: logins, addresses: addressRows, cards: cardRows, favicons: iconsFor([...S.bookmarks, ...recent, ...logins.map((p) => ({ url: p.origin }))]) };
+  for (const w of Win.windows) if (Win.live(w)) w.win.webContents.send('lists', lists);
+}
+
+const newTabQuery = (w) => ({
+  total: String(S.store.totalBlocked),
+  mode: w?.kind || 'normal',
+  tor: w?.kind === 'tor' ? Private.torStatus() : '',
+  wp: !w || w.kind === 'normal' ? Main.wallpaperParam() : 'none',
+  bm: JSON.stringify(S.bookmarks.slice(0, 8).map(({ url, title }) => ({ url, title, icon: S.favicons[Main.hostOf(url)] || '' }))),
+});
+
+Object.assign(module.exports, {
+  HISTORY_LIMIT, applyBookmarks, bmState, saveHistory, saveClosedTabs, saveClosedWindows, saveHistorySoon, recordVisit,
+  cacheFavicon, sendLists, newTabQuery
+});
