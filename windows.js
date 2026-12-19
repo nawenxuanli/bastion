@@ -1,4 +1,4 @@
-// Windows: the set of open windows, which one is in front, finding a tab, and the sizes the browser UI is drawn at.
+// Windows: creating windows, the set of open ones, which one is in front, finding a tab, and the sizes the browser UI is drawn at.
 const { app, BrowserWindow, nativeTheme } = require('electron');
 const path = require('path');
 const S = require('./state');
@@ -27,7 +27,7 @@ const SUGGEST_ROW = 48; // row height + padding, must match ui/suggest.html
 const SUGGEST_PAD = 12;
 
 // Each window: { win, kind, ses, tabs, activeId, suggestView, editView, toastView, panel, suggestions, openFolder, folderRect, lastSuggest, pending, closed }.
-// kind: 'normal' | 'private' | 'tor' (see "private & Tor windows"); ses: the session its tabs use; closed: private windows' own ⇧⌘T list.
+// kind: 'normal' | 'private' | 'tor' (see private.js); ses: the session its tabs use; closed: private windows' own ⇧⌘T list.
 // suggestView: overlay under the address bar, above the page. editView: bookmark editor popover. toastView: "Deleted … Undo" bar at the bottom.
 // panel: 'shields' | 'bookmarks' | 'history' | null. tabs: webContents id -> { view, w, blocked, log, favicon, … }, w = the tab's window.
 const windows = new Set();

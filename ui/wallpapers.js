@@ -1,6 +1,6 @@
 // New tab wallpapers: landscapes drawn as SVG (nothing downloaded), soft gradients, or the user's own image. Scenes and
 // gradients have a night version (dark appearance) and a day version (light appearance), with the same hills.
-// The names here must match WALLPAPERS in main.js. A wallpaper is 'scene:<id>', 'gradient:<id>', 'image:<file URL>' or 'none'.
+// The names here must match WALLPAPERS in wallpaper.js. A wallpaper is 'scene:<id>', 'gradient:<id>', 'image:<file URL>' or 'none'.
 
 const SCENES = {
   // A fortress wall on the middle ridge with one lit window: Bastion's lantern.

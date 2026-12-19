@@ -4,7 +4,7 @@
 // - Cookies: a frame from another site than the page (or any frame, with cookies blocked for all) can't use
 //   document.cookie. main.js strips the same cookies from the frame's requests.
 // main.js says what applies (null: nothing, e.g. Guard is off or it's Bastion's own page).
-// main.js also requires this file, for protect(), which it runs in web workers the same way (they get no preload).
+// guard.js also requires this file, for protect(), which it runs in web workers the same way (they get no preload).
 if (process.type === 'browser') module.exports = protect;
 else {
   const { ipcRenderer, contextBridge, webFrame } = require('electron');
