@@ -55,7 +55,7 @@ browser downloaded.
 
 Bastion isn't notarized by Apple: you're trusting this GitHub release. Download it only from the link above.
 
-The app includes `LICENSE`, `TERMS.md`, `PRIVACY.md` and Electron's and Chromium's licenses (Help › Terms of Use,
+The app includes `CHANGELOG.md` (Help › Release Notes; add each version's changes there), `LICENSE`, `TERMS.md`, `PRIVACY.md` and Electron's and Chromium's licenses (Help › Terms of Use,
 Privacy Notice, Licenses). See `PRIVACY.md` for every request Bastion makes, and update it if that changes.
 
 ## Features
