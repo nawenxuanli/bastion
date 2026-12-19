@@ -6,7 +6,12 @@ cd "$(dirname "$0")"
 APP=BastionAuth.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-swiftc -O -o "$APP/Contents/MacOS/Bastion" auth.swift
+# Both Apple Silicon and Intel, like the universal Bastion.app it ships in. macOS 13 is also Electron's minimum.
+TMP=$(mktemp -d)
+swiftc -O -target arm64-apple-macos13 -o "$TMP/arm64" auth.swift
+swiftc -O -target x86_64-apple-macos13 -o "$TMP/x86_64" auth.swift
+lipo -create "$TMP/arm64" "$TMP/x86_64" -output "$APP/Contents/MacOS/Bastion"
+rm -rf "$TMP"
 cp ../build/icon.icns "$APP/Contents/Resources/icon.icns"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
