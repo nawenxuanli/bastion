@@ -7,6 +7,7 @@ const net = require('net');
 const S = require('./state');
 const Files = require('./files');
 const Win = require('./windows');
+const Downloads = require('./downloads');
 const Player = require('./player');
 const Main = require('./main');
 
@@ -17,7 +18,7 @@ const isPrivate = (w) => w.kind !== 'normal';
 function sessionFor(kind) {
   if (kind === 'normal') return watchFullscreen(S.ses);
   const s = watchFullscreen(session.fromPartition(kind === 'tor' ? 'bastion-tor' : 'bastion-private'));
-  Main.watchDownloads(s);
+  Downloads.watchDownloads(s);
   if (!Main.watchedPw.has(s)) { Main.watchedPw.add(s); Main.watchPasswords(s); }
   if (S.shields && !shieldedSessions.has(s)) { shieldSession(s); shieldedSessions.add(s); }
   Player.servePlayer(s);
