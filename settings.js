@@ -3,6 +3,7 @@ const { app, BrowserWindow, nativeTheme } = require('electron');
 const path = require('path');
 const S = require('./state');
 const Updater = require('./updater');
+const Import = require('./import');
 const Main = require('./main');
 
 // One place for the app-wide settings that also sit in menus and the Guard panel's "All sites". A change applies at once.
@@ -45,8 +46,8 @@ const settingsCommands = {
   },
   makeDefault: () => { app.setAsDefaultProtocolClient('http'); app.setAsDefaultProtocolClient('https'); setTimeout(() => { Main.buildMenu(); sendSettings(); }, 1500); }, // macOS asks first
   checkForUpdates: () => Updater.checkForUpdates(true),
-  importBrowserData: () => Main.importBrowserData(Main.frontWindow()),
-  importPasswords: () => Main.importPasswords(Main.frontWindow()),
+  importBrowserData: () => Import.importBrowserData(Main.frontWindow()),
+  importPasswords: () => Import.importPasswords(Main.frontWindow()),
 };
 
 Object.assign(module.exports, { showSettings, settingsCommands });

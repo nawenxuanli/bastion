@@ -11,12 +11,12 @@ const { getDomain } = require('tldts-experimental');
 const { rankSuggestions } = require('./suggest');
 const B = require('./bookmarks');
 const { related } = require('./logins');
-const I = require('./importers');
 const { errorText, renderError } = require('./errorpage');
 const S = require('./state');
 const Player = require('./player');
 const Updater = require('./updater');
 const Settings = require('./settings');
+const Import = require('./import');
 // Saved data: written whole to a .tmp file, then renamed over the old one, so a crash or full disk mid-write never
 // leaves half a file. A file that's there but can't be read is set aside as .bad-<time>, so saving the empty fallback
 // afterwards never overwrites what's left of it.
@@ -1561,8 +1561,8 @@ const commands = {
     wc.findInPage(w.lastFind, { forward: forward !== false, findNext: !next }); // findNext: true starts a new search
   },
   closeFind: (_, w) => closeFind(w),
-  importBrowserData: (_, w) => importBrowserData(w),
-  importPasswords: (_, w) => importPasswords(w),
+  importBrowserData: (_, w) => Import.importBrowserData(w),
+  importPasswords: (_, w) => Import.importPasswords(w),
   profileMenu: (at, w) => Menu.buildFromTemplate(profileItems(() => w)).popup({ window: w.win, x: Math.round(at?.x ?? 100), y: Math.round(at?.y ?? 80) }),
   editProfile: ({ title, folder } = {}, w) => {
     hideView(w, w.editView);
@@ -1922,8 +1922,8 @@ function fileItems(getW) {
     { label: 'Download Addresses…', accelerator: 'Shift+CmdOrCtrl+L', click: () => showDownloadPanel(getW()) },
     { label: 'Passwords & Autofill', accelerator: 'Alt+CmdOrCtrl+P', click: () => { const w = getW(); if (w && w.panel !== 'passwords') commands.togglePanel('passwords', w); } },
     { label: 'Open Location', accelerator: 'CmdOrCtrl+L', click: () => { const w = getW(); if (!w) return; w.win.webContents.focus(); w.win.webContents.send('focus-url'); } },
-    { label: 'Import Bookmarks and History…', click: () => importBrowserData(getW()) },
-    { label: 'Import Passwords…', click: () => importPasswords(getW()) },
+    { label: 'Import Bookmarks and History…', click: () => Import.importBrowserData(getW()) },
+    { label: 'Import Passwords…', click: () => Import.importPasswords(getW()) },
     { label: 'Print…', accelerator: 'CmdOrCtrl+P', click: () => active(getW())?.print({}, () => {}) }, // the macOS dialog's PDF menu saves as PDF
   ];
 }
@@ -3509,69 +3509,6 @@ async function showActiveModeMenu(w) {
   const r = await w.win.webContents.executeJavaScript("(() => { const r = document.getElementById('mode')?.getBoundingClientRect(); return r && [r.left, r.bottom + 4]; })()").catch(() => null);
   if (live(w)) showModeMenu(w, r ? { x: r[0], y: r[1] } : null);
 }
-// ---------- import (see importers.js) ----------
-// Bookmarks go into a new "Imported from …" folder; history merges in, newest first (not in private windows' profiles,
-// which keep none). Another browser's history is read from a copy, so it can stay open.
-async function importBrowserData(w) {
-  const parent = live(w) ? w.win : undefined;
-  const found = I.findBrowsers();
-  const buttons = [...found.map((b) => b.name), 'Bookmarks HTML File…', 'Cancel'];
-  const { response } = await dialog.showMessageBox(parent, { type: 'question', message: 'Import bookmarks and history from:', buttons, cancelId: buttons.length - 1,
-    detail: `${found.length ? '' : 'No other browser found on this Mac. '}For Safari, first choose File › Export › Bookmarks in Safari, then choose Bookmarks HTML File here.` });
-  if (response === buttons.length - 1) return;
-  let name, tree, imported = [];
-  try {
-    if (response < found.length) {
-      ({ name } = found[response]);
-      ({ tree, history: imported } = I.readBrowser(found[response], HISTORY_LIMIT));
-    } else {
-      const pick = await dialog.showOpenDialog(parent, { title: 'Choose a Bookmarks HTML File', properties: ['openFile'], filters: [{ name: 'Bookmarks', extensions: ['html', 'htm'] }] });
-      if (pick.canceled || !pick.filePaths[0]) return;
-      name = path.basename(pick.filePaths[0]).replace(/\.html?$/i, '');
-      tree = I.parseBookmarksHtml(fs.readFileSync(pick.filePaths[0], 'utf8'));
-    }
-  } catch (e) {
-    return dialog.showMessageBox(parent, { type: 'warning', message: `Bastion couldn't read ${name || 'that file'}.`, detail: e.message });
-  }
-  const b = I.mergeTree(bmState(), tree, `Imported from ${name}`);
-  if (b.added) applyBookmarks(b.state);
-  const h = I.mergeHistory(S.history, imported, HISTORY_LIMIT);
-  if (h.added) { S.history = h.history; saveHistory(); sendLists(); }
-  const n = (k, one, many) => `${k.toLocaleString()} ${k === 1 ? one : many}`;
-  dialog.showMessageBox(parent, { type: 'info', message: `Imported ${n(b.added, 'bookmark', 'bookmarks')} and ${n(h.added, 'history entry', 'history entries')} from ${name}.`,
-    detail: [b.added && `The bookmarks are in the "Imported from ${name}" folder.`, b.skipped && `${n(b.skipped, 'bookmark was', 'bookmarks were')} already saved.`].filter(Boolean).join(' ') });
-}
-
-// Passwords come from the CSV file browsers export. It holds them in plain text, so Bastion offers to trash it after.
-// A login already saved for the same site and username is kept as it is.
-async function importPasswords(w) {
-  const parent = live(w) ? w.win : undefined;
-  const intro = await dialog.showMessageBox(parent, { type: 'info', message: 'Import passwords from a CSV file', buttons: ['Choose CSV File…', 'Cancel'], cancelId: 1,
-    detail: 'First export your passwords from the other browser:\n• Chrome, Brave, Edge: Settings › Passwords (or Password Manager) › Export passwords\n• Safari: File › Export › Passwords\n• Firefox: Passwords › ⋯ › Export Passwords' });
-  if (intro.response !== 0) return;
-  const pick = await dialog.showOpenDialog(parent, { title: 'Choose the Password CSV File', properties: ['openFile'], filters: [{ name: 'CSV', extensions: ['csv'] }] });
-  const file = pick.filePaths?.[0];
-  if (pick.canceled || !file) return;
-  let logins;
-  try { logins = I.loginsFromCsv(fs.readFileSync(file, 'utf8')); } catch (e) { return dialog.showMessageBox(parent, { type: 'warning', message: "Bastion couldn't read that file.", detail: e.message }); }
-  if (!logins) return dialog.showMessageBox(parent, { type: 'warning', message: "That file isn't a password export.", detail: 'It needs url and password columns, like the CSV files Chrome, Safari and Firefox export.' });
-  if (!safeStorage.isEncryptionAvailable()) return dialog.showMessageBox(parent, { type: 'warning', message: "Bastion can't encrypt passwords right now.", detail: 'macOS Keychain is unavailable. Nothing was imported.' });
-  let added = 0, kept = 0;
-  const now = Date.now();
-  for (const l of logins) {
-    const origin = originOf(l.url);
-    if (!origin) continue;
-    if (S.passwords.some((p) => p.origin === origin && p.username === l.username)) { kept++; continue; }
-    S.passwords.push({ id: newId(), origin, username: l.username.slice(0, 500), enc: seal(l.password.slice(0, 1000)), created: now, used: 0 });
-    added++;
-  }
-  if (added) { savePasswords(); sendLists(); sendState(); }
-  const { response } = await dialog.showMessageBox(parent, { type: 'info', buttons: ['Move CSV to Trash', 'Keep It'], defaultId: 0, cancelId: 1,
-    message: `Imported ${added.toLocaleString()} password${added === 1 ? '' : 's'}.`,
-    detail: `${kept ? `${kept.toLocaleString()} ${kept === 1 ? 'was' : 'were'} already saved and left as they are. ` : ''}The CSV file holds your passwords in plain text, so anyone who opens it can read them. Move it to the Trash, then empty the Trash.` });
-  if (response === 0) shell.trashItem(file).catch(() => {});
-}
-
 // ---------- app ----------
 // Present as plain Chrome so sites don't serve "unsupported browser" pages.
 app.userAgentFallback = app.userAgentFallback.replace(/ (Electron|bastion-browser)\/\S+/g, '');
@@ -3614,6 +3551,7 @@ app.on('before-quit', () => { saveSession(); S.quitting = true; saveStore(); sav
 app.on('window-all-closed', () => app.quit());
 app.on('will-quit', stopTor);
 Object.assign(module.exports, {
-  PROFILE, live, saveStore, SHIELD_DEFAULTS, onBeforeSendHeaders, createTab, showToast, hideView, sendState, commands,
-  buildMenu, frontWindow, importBrowserData, importPasswords
+  PROFILE, live, saveStore, HISTORY_LIMIT, applyBookmarks, bmState, saveHistory, sendLists, SHIELD_DEFAULTS,
+  onBeforeSendHeaders, createTab, showToast, hideView, sendState, commands, buildMenu, newId, seal, savePasswords,
+  originOf, frontWindow
 });
