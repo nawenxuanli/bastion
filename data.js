@@ -3,6 +3,7 @@ const B = require('./bookmarks');
 const S = require('./state');
 const Files = require('./files');
 const Win = require('./windows');
+const Wallpaper = require('./wallpaper');
 const Autofill = require('./autofill');
 const Private = require('./private');
 const Main = require('./main');
@@ -83,7 +84,7 @@ const newTabQuery = (w) => ({
   total: String(S.store.totalBlocked),
   mode: w?.kind || 'normal',
   tor: w?.kind === 'tor' ? Private.torStatus() : '',
-  wp: !w || w.kind === 'normal' ? Main.wallpaperParam() : 'none',
+  wp: !w || w.kind === 'normal' ? Wallpaper.wallpaperParam() : 'none',
   bm: JSON.stringify(S.bookmarks.slice(0, 8).map(({ url, title }) => ({ url, title, icon: S.favicons[Main.hostOf(url)] || '' }))),
 });
 
