@@ -1858,6 +1858,7 @@ function reloadKeepingPanel(w) {
 ipcMain.on('cmd', (e, name, arg) => {
   const w = [...windows].find((x) => live(x) && [x.win.webContents, x.suggestView?.webContents, x.editView?.webContents, x.dlView?.webContents, x.findView?.webContents, x.toastView?.webContents, x.tabSearchView?.webContents].includes(e.sender));
   if (w) commands[name]?.(arg, w);
+  else if (settingsWin && !settingsWin.isDestroyed() && e.sender === settingsWin.webContents) settingsCommands[name]?.(arg); // it can only change settings
 });
 
 // A saved tab's title for a menu, cut to `max` characters.
@@ -2028,6 +2029,7 @@ function showWindowMenu(w) {
 function appItems(withServices) {
   return [
     { role: 'about' },
+    { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: showSettings },
     // macOS asks the user to confirm; the menu is rebuilt when the app becomes active again.
     app.isDefaultProtocolClient('https')
       ? { label: 'Bastion Is Your Default Browser', enabled: false }
@@ -3805,6 +3807,52 @@ async function showActiveModeMenu(w) {
   const r = await w.win.webContents.executeJavaScript("(() => { const r = document.getElementById('mode')?.getBoundingClientRect(); return r && [r.left, r.bottom + 4]; })()").catch(() => null);
   if (live(w)) showModeMenu(w, r ? { x: r[0], y: r[1] } : null);
 }
+
+// ---------- Settings window (⌘,) ----------
+// One place for the app-wide settings that also sit in menus and the Guard panel's "All sites". A change applies at once.
+let settingsWin = null;
+const settingsState = () => ({
+  isDefault: app.isDefaultProtocolClient('https'), canUpdate: !!UPDATE_REPO, updateChecks: store.updateChecks,
+  verticalTabs: store.verticalTabs, showBar: store.showBar, ytPlayer: store.ytPlayer, shields: { ...SHIELD_DEFAULTS, ...store.shieldDefaults },
+});
+const sendSettings = () => { if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send('edit', settingsState()); };
+function showSettings() {
+  if (settingsWin && !settingsWin.isDestroyed()) return settingsWin.show();
+  settingsWin = new BrowserWindow({ width: 560, height: 640, minWidth: 460, minHeight: 360, title: 'Settings', show: false, fullscreenable: false,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1d20' : '#f2f2f4',
+    webPreferences: { preload: path.join(__dirname, 'ui', 'preload.js'), sandbox: true, contextIsolation: true } });
+  settingsWin.setMenuBarVisibility(false);
+  settingsWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  settingsWin.webContents.on('will-navigate', (e) => e.preventDefault()); // it only ever shows settings.html
+  settingsWin.loadFile(path.join(__dirname, 'ui', 'settings.html'));
+  settingsWin.webContents.once('did-finish-load', () => { sendSettings(); settingsWin.show(); });
+  settingsWin.on('focus', sendSettings); // a menu may have changed something meanwhile
+  settingsWin.on('closed', () => { settingsWin = null; });
+}
+const YT_VALUES = [true, 'ask', false];
+const settingsCommands = {
+  set: ({ key, value } = {}) => {
+    if (key === 'updateChecks' && typeof value === 'boolean') { store.updateChecks = value; saveStore(); }
+    else if (key === 'showBar' && typeof value === 'boolean') { if (value !== store.showBar) commands.toggleBar(); }
+    else if (key === 'verticalTabs' && typeof value === 'boolean') { if (value !== store.verticalTabs) commands.toggleVerticalTabs(); }
+    else if (key === 'ytPlayer' && YT_VALUES.includes(value)) { store.ytPlayer = value; saveStore(); }
+    else return;
+    buildMenu(); // its checkboxes show these too
+    sendSettings();
+  },
+  setShield: ({ key, value } = {}) => {
+    if (!(key in SHIELD_DEFAULTS) || typeof value !== typeof SHIELD_DEFAULTS[key]) return;
+    if ({ ads: ['aggressive', 'standard', 'allow'], cookies: ['cross', 'all', 'allow'] }[key]?.includes(value) === false) return;
+    store.shieldDefaults = { ...store.shieldDefaults, [key]: value };
+    saveStore();
+    sendState(); // the Guard panel shows the defaults
+    sendSettings();
+  },
+  makeDefault: () => { app.setAsDefaultProtocolClient('http'); app.setAsDefaultProtocolClient('https'); setTimeout(() => { buildMenu(); sendSettings(); }, 1500); }, // macOS asks first
+  checkForUpdates: () => checkForUpdates(true),
+  importBrowserData: () => importBrowserData(frontWindow()),
+  importPasswords: () => importPasswords(frontWindow()),
+};
 
 // ---------- import (see importers.js) ----------
 // Bookmarks go into a new "Imported from …" folder; history merges in, newest first (not in private windows' profiles,

@@ -1,0 +1,82 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'">
+  <title>Settings</title>
+  <style>
+    :root { color-scheme: light dark; }
+    html, body { margin: 0; background: #1c1d20; color: #e8e8ec; font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+    main { padding: 8px 24px 24px; }
+    h2 { margin: 22px 0 8px; font-size: 11px; font-weight: 600; color: #9a9ba3; letter-spacing: .02em; }
+    section { background: #232428; border: 1px solid rgba(232, 233, 236, .08); border-radius: 10px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 40px; padding: 4px 14px; }
+    .row + .row { border-top: 1px solid rgba(232, 233, 236, .06); }
+    .row > span { flex: 1; }
+    small { display: block; color: #9a9ba3; font-size: 11px; margin-top: 2px; }
+    .note { color: #9a9ba3; font-size: 11px; margin: 6px 2px 0; }
+    select, button { font: inherit; color: inherit; }
+    select { height: 26px; padding: 0 6px; border-radius: 6px; border: 1px solid rgba(232, 233, 236, .12); background: #1a1b1e; }
+    button.action { height: 26px; padding: 0 12px; border: 0; border-radius: 6px; background: #2e2f34; }
+    button.action:hover { filter: brightness(1.15); }
+    .switch { position: relative; width: 34px; height: 20px; border: 0; border-radius: 10px; background: #3a3b40; padding: 0; flex: none; }
+    .switch span { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left .15s; }
+    .switch[aria-checked="true"] { background: #fb6a2c; }
+    .switch[aria-checked="true"] span { left: 16px; }
+    :focus-visible { outline: 2px solid #fb6a2c; outline-offset: 2px; }
+    @media (prefers-color-scheme: light) {
+      html, body { background: #f2f2f4; color: #1c1d20; }
+      section { background: #fff; border-color: rgba(24, 25, 28, .1); }
+      .row + .row { border-top-color: rgba(24, 25, 28, .07); }
+      h2, small, .note { color: #5d5e66; }
+      select { background: #fff; border-color: rgba(24, 25, 28, .15); }
+      button.action { background: #e3e4e8; }
+      .switch { background: #c9cad0; }
+      .switch[aria-checked="true"] { background: #ad3f0c; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h2 id="h-general">GENERAL</h2>
+    <section aria-labelledby="h-general">
+      <div class="row"><span id="default-text">Default browser</span><button id="make-default" class="action" type="button">Make Default</button></div>
+      <div class="row" id="updates-row"><span id="l-updates">Check for updates automatically</span><button id="check-now" class="action" type="button">Check Now</button><button class="switch" role="switch" data-set="updateChecks" aria-labelledby="l-updates"><span></span></button></div>
+    </section>
+
+    <h2 id="h-look">APPEARANCE</h2>
+    <section aria-labelledby="h-look">
+      <div class="row"><span id="l-vertical">Vertical tabs</span><button class="switch" role="switch" data-set="verticalTabs" aria-labelledby="l-vertical"><span></span></button></div>
+      <div class="row"><span id="l-bar">Show bookmarks bar</span><button class="switch" role="switch" data-set="showBar" aria-labelledby="l-bar"><span></span></button></div>
+    </section>
+
+    <h2 id="h-yt">YOUTUBE</h2>
+    <section aria-labelledby="h-yt">
+      <label class="row"><span>Open YouTube videos in<small>Bastion Player plays them without ads or tracking.</small></span>
+        <select id="yt"><option value="on">Bastion Player</option><option value="ask">Ask each time</option><option value="off">YouTube</option></select></label>
+    </section>
+
+    <h2 id="h-guard">GUARD, FOR ALL SITES</h2>
+    <section aria-labelledby="h-guard">
+      <label class="row"><span>Trackers &amp; ads</span>
+        <select data-shield="ads"><option value="aggressive">Block aggressively</option><option value="standard">Block cross-site</option><option value="allow">Allow all</option></select></label>
+      <div class="row"><span id="g-https">Upgrade connections to HTTPS</span><button class="switch" role="switch" data-shield="https" aria-labelledby="g-https"><span></span></button></div>
+      <div class="row"><span id="g-scripts">Block scripts</span><button class="switch" role="switch" data-shield="scripts" aria-labelledby="g-scripts"><span></span></button></div>
+      <div class="row"><span id="g-fp">Block fingerprinting</span><button class="switch" role="switch" data-shield="fp" aria-labelledby="g-fp"><span></span></button></div>
+      <label class="row"><span>Cookies</span>
+        <select data-shield="cookies"><option value="cross">Block cross-site</option><option value="all">Block all</option><option value="allow">Allow all</option></select></label>
+      <div class="row"><span id="g-social">Block social embeds<small>Facebook, X and LinkedIn buttons, sign-ins and embedded posts</small></span><button class="switch" role="switch" data-shield="social" aria-labelledby="g-social"><span></span></button></div>
+      <div class="row"><span id="g-forget">Forget me when I close a site<small>Delete its cookies and site data once no tab shows it</small></span><button class="switch" role="switch" data-shield="forget" aria-labelledby="g-forget"><span></span></button></div>
+      <div class="row"><span id="g-referrer">Referrer privacy<small>Other sites see only which site you came from, not the page</small></span><button class="switch" role="switch" data-shield="referrer" aria-labelledby="g-referrer"><span></span></button></div>
+    </section>
+    <p class="note">Sites you changed in the Guard panel keep their own settings. Pages use a change when they next load.</p>
+
+    <h2 id="h-import">IMPORT</h2>
+    <section aria-labelledby="h-import">
+      <div class="row"><span>Bookmarks and history<small>From Chrome, Brave, Edge, Arc, Vivaldi, Firefox, or a bookmarks file (Safari)</small></span><button id="import-data" class="action" type="button">Import…</button></div>
+      <div class="row"><span>Passwords<small>From the CSV file another browser exports</small></span><button id="import-passwords" class="action" type="button">Import…</button></div>
+    </section>
+  </main>
+  <script src="settings.js"></script>
+</body>
+</html>
