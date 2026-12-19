@@ -12,6 +12,7 @@ const { rankSuggestions } = require('./suggest');
 const B = require('./bookmarks');
 const { related } = require('./logins');
 const { errorText, renderError } = require('./errorpage');
+const Boot = require('./boot');
 const S = require('./state');
 const Player = require('./player');
 const Updater = require('./updater');
@@ -28,29 +29,18 @@ function loadJson(file, fallback) {
 }
 
 // ---------- profiles ----------
-// Each profile runs as its own Bastion process with its own data folder, so history, bookmarks, cookies, passwords and settings never mix.
-// The first profile keeps the original folder; the others live in Profiles/<id> inside it, and profiles.json there lists them all.
-const BASE_DATA = app.getPath('userData');
-// Menus say "Bastion" (About, Hide, Quit), not the package name; the data folder stays the one named after the package.
-app.setPath('userData', BASE_DATA);
-app.setName('Bastion');
-if (process.env.BASTION_DOWNLOAD_DIR) app.setPath('downloads', process.env.BASTION_DOWNLOAD_DIR); // env var only for tests (test/smoke.mjs)
-const PROFILE_ID = /^[a-z0-9]{1,20}$/;
-const PROFILE = (process.argv.find((a) => a.startsWith('--profile=')) || '').slice(10).match(PROFILE_ID)?.[0] || 'default';
-if (PROFILE !== 'default') app.setPath('userData', path.join(BASE_DATA, 'Profiles', PROFILE));
-if (!app.requestSingleInstanceLock()) process.exit(0); // this profile is already open: its process opens a window instead (second-instance)
 const PROFILE_COLORS = { Orange: '#e0561a', Blue: '#3b7ddd', Green: '#2e9e6a', Purple: '#8a5cd8', Pink: '#d64f8c', Teal: '#1f9aa5', Yellow: '#b8900f', Grey: '#6f7179' };
-const profilesFile = path.join(BASE_DATA, 'profiles.json');
-const profileDir = (id) => (id === 'default' ? BASE_DATA : path.join(BASE_DATA, 'Profiles', id));
+const profilesFile = path.join(Boot.BASE_DATA, 'profiles.json');
+const profileDir = (id) => (id === 'default' ? Boot.BASE_DATA : path.join(Boot.BASE_DATA, 'Profiles', id));
 function profiles() { // read fresh each time: other profiles' processes add and delete too
   let list = [];
   const saved = loadJson(profilesFile, []);
-  if (Array.isArray(saved)) list = saved.filter((p) => PROFILE_ID.test(p?.id) && p.name);
+  if (Array.isArray(saved)) list = saved.filter((p) => Boot.PROFILE_ID.test(p?.id) && p.name);
   if (!list.some((p) => p.id === 'default')) list.unshift({ id: 'default', name: 'Person 1', color: PROFILE_COLORS.Orange });
   return list;
 }
 let myProfile = null; // this process's own entry, cached: the toolbar asks on every state update
-const thisProfile = () => (myProfile ||= profiles().find((p) => p.id === PROFILE) || { id: PROFILE, name: 'Profile', color: PROFILE_COLORS.Grey });
+const thisProfile = () => (myProfile ||= profiles().find((p) => p.id === Boot.PROFILE) || { id: Boot.PROFILE, name: 'Profile', color: PROFILE_COLORS.Grey });
 const saveProfiles = (list) => { writeJson(profilesFile, list); myProfile = null; };
 
 const UI_HEIGHT = 84; // tab strip + toolbar, must match ui/style.css
@@ -1570,7 +1560,7 @@ const commands = {
     if (!name) return;
     const color = Object.values(PROFILE_COLORS).includes(folder) ? folder : thisProfile().color;
     const list = profiles();
-    saveProfiles(list.some((p) => p.id === PROFILE) ? list.map((p) => (p.id === PROFILE ? { ...p, name, color } : p)) : [...list, { id: PROFILE, name, color }]);
+    saveProfiles(list.some((p) => p.id === Boot.PROFILE) ? list.map((p) => (p.id === Boot.PROFILE ? { ...p, name, color } : p)) : [...list, { id: Boot.PROFILE, name, color }]);
     buildMenu();
     for (const x of windows) if (live(x)) sendState(x);
   },
@@ -3099,7 +3089,7 @@ function showModeMenu(w, at) {
 // ---------- profiles: switching, adding, editing, deleting (see the top of this file) ----------
 // Opening another profile starts its process, or (single-instance lock) has its running process open a window.
 function openProfile(id, from) {
-  if (id === PROFILE) return createWindow(besides(from));
+  if (id === Boot.PROFILE) return createWindow(besides(from));
   // shortcut: each open profile is its own process, so it gets its own Dock icon; one process for all would mean per-profile state everywhere
   const args = [...(process.defaultApp ? [app.getAppPath()] : []), ...process.argv.filter((a) => a.startsWith('--user-data-dir=')), `--profile=${id}`];
   spawn(process.execPath, args, { detached: true, stdio: 'ignore' }).unref();
@@ -3120,7 +3110,7 @@ function profileRunning(id) {
 }
 function deleteProfile(id, w) {
   const p = profiles().find((x) => x.id === id);
-  if (!p || id === 'default' || id === PROFILE || !live(w)) return;
+  if (!p || id === 'default' || id === Boot.PROFILE || !live(w)) return;
   if (profileRunning(id)) return dialog.showMessageBox(w.win, { message: `${p.name} is open`, detail: 'Close its windows, then delete it.' });
   if (!ask(w, `Delete ${p.name}?`, 'Its history, bookmarks, passwords, cookies and settings are removed from this Mac. This can’t be undone.', 'Delete')) return;
   saveProfiles(profiles().filter((x) => x.id !== id));
@@ -3140,9 +3130,9 @@ function showProfileEditor(w) {
 }
 function profileItems(getW) {
   const list = profiles();
-  const others = list.filter((p) => p.id !== 'default' && p.id !== PROFILE);
+  const others = list.filter((p) => p.id !== 'default' && p.id !== Boot.PROFILE);
   return [
-    ...list.map((p) => ({ label: p.name, type: 'checkbox', checked: p.id === PROFILE, click: () => { buildMenu(); openProfile(p.id, getW()); } })),
+    ...list.map((p) => ({ label: p.name, type: 'checkbox', checked: p.id === Boot.PROFILE, click: () => { buildMenu(); openProfile(p.id, getW()); } })),
     { type: 'separator' },
     { label: 'Edit Profile…', click: () => showProfileEditor(getW()) },
     { label: 'Add Profile', click: () => addProfile(getW()) },
@@ -3500,7 +3490,7 @@ function pruneArchives(...states) {
   } catch {}
 }
 
-app.on('second-instance', () => app.whenReady().then(() => openProfile(PROFILE, focusedW())));
+app.on('second-instance', () => app.whenReady().then(() => openProfile(Boot.PROFILE, focusedW())));
 app.on('did-become-active', () => { if (app.isReady()) buildMenu(); }); // another profile may have added or renamed one
 
 // ⌥⇧⌘U: the Private / Tor badge menu, under the badge.
@@ -3551,7 +3541,7 @@ app.on('before-quit', () => { saveSession(); S.quitting = true; saveStore(); sav
 app.on('window-all-closed', () => app.quit());
 app.on('will-quit', stopTor);
 Object.assign(module.exports, {
-  PROFILE, live, saveStore, HISTORY_LIMIT, applyBookmarks, bmState, saveHistory, sendLists, SHIELD_DEFAULTS,
+  live, saveStore, HISTORY_LIMIT, applyBookmarks, bmState, saveHistory, sendLists, SHIELD_DEFAULTS,
   onBeforeSendHeaders, createTab, showToast, hideView, sendState, commands, buildMenu, newId, seal, savePasswords,
   originOf, frontWindow
 });
