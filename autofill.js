@@ -10,8 +10,8 @@ const Win = require('./windows');
 const Data = require('./data');
 const Tabs = require('./tabs');
 const Toast = require('./toast');
+const Commands = require('./commands');
 const Private = require('./private');
-const Main = require('./main');
 
 // Logins are kept in passwords.json, each password encrypted with a key from the macOS Keychain (safeStorage), so the
 // file alone reveals nothing. Addresses and cards are kept the same way in autofill.json (each whole entry encrypted;
@@ -192,7 +192,7 @@ function offerLogin(tab, origin, username, password, id) {
     else S.passwords.push({ id: newId(), origin, username, enc, created: now, used: now });
     savePasswords();
     Data.sendLists();
-    Main.sendState();
+    Commands.sendState();
   }, same ? 'Update' : 'Save', 15_000);
 }
 // Which kinds of form a frame shows ({ address, cc, pw }), for the key button.
@@ -204,7 +204,7 @@ ipcMain.on('af-fields', (e, f) => {
   const x = { frame: e.senderFrame, address: !!f?.address, cc, pw: !!f?.pw, newpw: !!f?.newpw };
   if (x.address || cc.length || x.pw || x.newpw) tab.frames.set(frameKey(x.frame), x);
   else tab.frames.delete(frameKey(x.frame));
-  Main.sendState(tab.w);
+  Commands.sendState(tab.w);
 });
 // Payment widgets put each card field in its own iframe, where the page's submit can't be seen: those frames report
 // their field when it changes, and the page's submit then offers the card put together from the parts.
@@ -235,7 +235,7 @@ ipcMain.on('af-submit', (e, got) => {
     if (card) S.cards.push({ id: newId(), data: card, created: now, used: now });
     saveAutofill();
     Data.sendLists();
-    Main.sendState();
+    Commands.sendState();
   }, 'Save', 15_000);
 });
 // Into the page, or into `frame` (an embedded sign-in form), only if it's still on the login's site or a related one.
@@ -297,7 +297,7 @@ function showLoginsMenu(w, at) {
     ...(addrs.length ? [{ type: 'separator' }, heading('Fill an address'), ...addrs.map((a) => ({ label: addressLabel(a), click: () => fillEntry(w, 'address', a) }))] : []),
     ...(cardList.length ? [{ type: 'separator' }, heading('Fill a card'), ...cardList.map((c) => ({ label: cardLabel(c), click: () => fillEntry(w, 'card', c) }))] : []),
     { type: 'separator' },
-    { label: 'Manage Passwords & Autofill…', click: () => { if (w.panel !== 'passwords') Main.commands.togglePanel('passwords', w); } },
+    { label: 'Manage Passwords & Autofill…', click: () => { if (w.panel !== 'passwords') Commands.commands.togglePanel('passwords', w); } },
     ...(originOf(url) ? [(S.store.pwNever || []).includes(originOf(url))
       ? { label: `Offer to Save Passwords on ${host}`, click: () => { S.store.pwNever = S.store.pwNever.filter((o) => o !== originOf(url)); Files.saveStore(); } }
       : { label: `Never Save Passwords on ${host}`, click: () => { S.store.pwNever = [...(S.store.pwNever || []), originOf(url)]; Files.saveStore(); } }] : []),
@@ -317,7 +317,7 @@ function showLoginMenu(w, id) {
     { label: `${p.username || '(no username)'} — ${hostLabel(p.origin)}`, enabled: false },
     { type: 'separator' },
     { label: 'Fill on This Page', enabled: here, click: () => fillLogin(w, p, target) },
-    { label: 'Open Site', click: () => Main.commands.open(p.origin, w) },
+    { label: 'Open Site', click: () => Commands.commands.open(p.origin, w) },
     { type: 'separator' },
     { label: 'Copy Username', enabled: !!p.username, click: () => clipboard.writeText(p.username) },
     { label: 'Copy Password', click: async () => {
@@ -333,7 +333,7 @@ function showLoginMenu(w, id) {
     } },
     { label: 'Edit…', click: () => editEntry(w, { kind: 'login', id, fields: { site: p.origin, username: p.username } }) },
     { type: 'separator' },
-    { label: 'Delete', click: () => Main.commands.removeLogin(id, w) },
+    { label: 'Delete', click: () => Commands.commands.removeLogin(id, w) },
   ]).popup({ window: w.win });
 }
 function copySecret(w, secret, what) {
@@ -356,7 +356,7 @@ function showEntryMenu(w, kind, id) {
     } }] : []),
     { label: 'Edit…', click: () => editEntry(w, { kind, id, fields: kind === 'card' ? { name: e.data.name, exp: e.data.exp, last4: e.data.number.slice(-4) } : e.data }) },
     { type: 'separator' },
-    { label: 'Delete', click: () => Main.commands.removeEntry({ kind, id }, w) },
+    { label: 'Delete', click: () => Commands.commands.removeEntry({ kind, id }, w) },
   ]).popup({ window: w.win });
 }
 // Add or edit from the panel's form. Replies on 'af-result' ({ ok } or { error }) so the form stays open on a mistake.
@@ -398,7 +398,7 @@ function saveEntry(w, x) {
   } else return;
   reply({ ok: true });
   Data.sendLists();
-  Main.sendState();
+  Commands.sendState();
 }
 
 Object.assign(module.exports, {

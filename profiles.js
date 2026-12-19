@@ -8,7 +8,8 @@ const Files = require('./files');
 const Win = require('./windows');
 const Tabs = require('./tabs');
 const Overlays = require('./overlays');
-const Main = require('./main');
+const Commands = require('./commands');
+const Menus = require('./menus');
 
 const PROFILE_COLORS = { Orange: '#e0561a', Blue: '#3b7ddd', Green: '#2e9e6a', Purple: '#8a5cd8', Pink: '#d64f8c', Teal: '#1f9aa5', Yellow: '#b8900f', Grey: '#6f7179' };
 const profilesFile = path.join(Boot.BASE_DATA, 'profiles.json');
@@ -26,7 +27,7 @@ const saveProfiles = (list) => { Files.writeJson(profilesFile, list); myProfile 
 
 // Opening another profile starts its process, or (single-instance lock) has its running process open a window.
 function openProfile(id, from) {
-  if (id === Boot.PROFILE) return Main.createWindow(Tabs.besides(from));
+  if (id === Boot.PROFILE) return Win.createWindow(Tabs.besides(from));
   // shortcut: each open profile is its own process, so it gets its own Dock icon; one process for all would mean per-profile state everywhere
   const args = [...(process.defaultApp ? [app.getAppPath()] : []), ...process.argv.filter((a) => a.startsWith('--user-data-dir=')), `--profile=${id}`];
   spawn(process.execPath, args, { detached: true, stdio: 'ignore' }).unref();
@@ -38,7 +39,7 @@ function addProfile(from) {
   const used = new Set(list.map((p) => p.color));
   const id = Date.now().toString(36);
   saveProfiles([...list, { id, name: `Person ${n}`, color: Object.values(PROFILE_COLORS).find((c) => !used.has(c)) || PROFILE_COLORS.Grey }]);
-  Main.buildMenu();
+  Menus.buildMenu();
   openProfile(id, from);
 }
 // A running profile's process holds Chromium's SingletonLock link in its folder, pointing at "<host>-<pid>".
@@ -49,10 +50,10 @@ function deleteProfile(id, w) {
   const p = profiles().find((x) => x.id === id);
   if (!p || id === 'default' || id === Boot.PROFILE || !Win.live(w)) return;
   if (profileRunning(id)) return dialog.showMessageBox(w.win, { message: `${p.name} is open`, detail: 'Close its windows, then delete it.' });
-  if (!Main.ask(w, `Delete ${p.name}?`, 'Its history, bookmarks, passwords, cookies and settings are removed from this Mac. This can’t be undone.', 'Delete')) return;
+  if (!Commands.ask(w, `Delete ${p.name}?`, 'Its history, bookmarks, passwords, cookies and settings are removed from this Mac. This can’t be undone.', 'Delete')) return;
   saveProfiles(profiles().filter((x) => x.id !== id));
   fs.rm(profileDir(id), { recursive: true, force: true }, () => {});
-  Main.buildMenu();
+  Menus.buildMenu();
 }
 function showProfileEditor(w) {
   if (!Win.live(w)) return;
@@ -69,7 +70,7 @@ function profileItems(getW) {
   const list = profiles();
   const others = list.filter((p) => p.id !== 'default' && p.id !== Boot.PROFILE);
   return [
-    ...list.map((p) => ({ label: p.name, type: 'checkbox', checked: p.id === Boot.PROFILE, click: () => { Main.buildMenu(); openProfile(p.id, getW()); } })),
+    ...list.map((p) => ({ label: p.name, type: 'checkbox', checked: p.id === Boot.PROFILE, click: () => { Menus.buildMenu(); openProfile(p.id, getW()); } })),
     { type: 'separator' },
     { label: 'Edit Profile…', click: () => showProfileEditor(getW()) },
     { label: 'Add Profile', click: () => addProfile(getW()) },
@@ -78,6 +79,6 @@ function profileItems(getW) {
 }
 
 app.on('second-instance', () => app.whenReady().then(() => openProfile(Boot.PROFILE, Win.focusedW())));
-app.on('did-become-active', () => { if (app.isReady()) Main.buildMenu(); }); // another profile may have added or renamed one
+app.on('did-become-active', () => { if (app.isReady()) Menus.buildMenu(); }); // another profile may have added or renamed one
 
 Object.assign(module.exports, { PROFILE_COLORS, profiles, thisProfile, saveProfiles, openProfile, profileItems });

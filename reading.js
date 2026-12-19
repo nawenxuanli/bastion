@@ -1,11 +1,11 @@
 // Reading mode: shows the page's article in a clean layout, using Mozilla Readability.
-const { WebContentsView } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { WebContentsView } = require('electron');
 const Win = require('./windows');
 const Tabs = require('./tabs');
 const Toast = require('./toast');
-const Main = require('./main');
+const Commands = require('./commands');
 
 // Mozilla Readability (as in Firefox's Reader View) reads a copy of the page, inside a function so it leaves nothing
 // behind there. (Not in an isolated world: Electron holds those calls until every image has loaded.) The article then
@@ -22,7 +22,7 @@ async function checkReadable(tab) {
     READERABLE ??= readerLib('Readability-readerable.js');
     ok = (await wc.mainFrame.executeJavaScript(`(() => { ${READERABLE}\n; return isProbablyReaderable(document); })()`).catch(() => false)) === true;
   }
-  if (ok !== !!tab.readable) { tab.readable = ok; Main.sendState(tab.w); }
+  if (ok !== !!tab.readable) { tab.readable = ok; Commands.sendState(tab.w); }
 }
 async function toggleReader(w) {
   const tab = w?.tabs.get(w.activeId);
@@ -37,11 +37,11 @@ async function toggleReader(w) {
   if (!a?.content || Win.tabOf(wc.id) !== tab) return Toast.showToast(tab.w, 'No article found on this page', '');
   tab.reading = { ...a, minutes: Math.max(1, Math.round((a.length || 0) / 1300)) }; // ~5.5 characters a word, 230 words a minute
   showReader(tab.w);
-  Main.sendState(tab.w);
+  Commands.sendState(tab.w);
 }
 function leaveReader(tab) {
   tab.reading = null;
-  if (Win.live(tab.w)) { showReader(tab.w); Main.sendState(tab.w); }
+  if (Win.live(tab.w)) { showReader(tab.w); Commands.sendState(tab.w); }
 }
 function readerView(w) {
   if (w.readerView) return w.readerView;

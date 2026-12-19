@@ -1,8 +1,15 @@
 // Windows: the set of open windows, which one is in front, finding a tab, and the sizes the browser UI is drawn at.
-const { BrowserWindow } = require('electron');
+const { app, BrowserWindow, nativeTheme } = require('electron');
 const path = require('path');
 const S = require('./state');
-const Main = require('./main');
+const Data = require('./data');
+const Tabs = require('./tabs');
+const Groups = require('./groups');
+const Overlays = require('./overlays');
+const Commands = require('./commands');
+const Menus = require('./menus');
+const Downloads = require('./downloads');
+const Private = require('./private');
 
 const UI_HEIGHT = 84; // tab strip + toolbar, must match ui/style.css
 const TOOLBAR_HEIGHT = 44; // the toolbar alone: with vertical tabs there's no tab strip above it
@@ -32,13 +39,87 @@ const tabOf = (id) => { for (const w of windows) if (w.tabs.has(id)) return w.ta
 const allTabs = () => [...windows].flatMap((w) => [...w.tabs]);
 
 function frontWindow() {
-  const w = [...windows].find((x) => live(x) && x.kind === 'normal') || Main.createWindow({ tabs: [] }, true);
+  const w = [...windows].find((x) => live(x) && x.kind === 'normal') || createWindow({ tabs: [] }, true);
   w.win.show();
   w.win.focus();
   return w;
 }
 
+// saved: { tabs, active, bounds } from session.json. `empty`: no tabs yet (a tab is about to be moved in).
+// kind: 'normal', 'private' or 'tor' (a Tor window must come from openTorWindow, which starts tor first).
+// The window's own color (seen while it opens and behind the UI) matches the light or dark chrome in ui/style.css.
+const windowColor = (kind) => (nativeTheme.shouldUseDarkColors
+  ? { private: '#1d1730', tor: '#1a1428' }[kind] || '#18191c'
+  : { private: '#e4dff2', tor: '#e7deee' }[kind] || '#e8e9ec');
+app.whenReady().then(() => nativeTheme.on('updated', () => { for (const w of windows) if (live(w)) w.win.setBackgroundColor(windowColor(w.kind)); }));
+
+function createWindow(saved = {}, empty = false, kind = 'normal') {
+  const groups = Object.entries(saved.groups && typeof saved.groups === 'object' ? saved.groups : {})
+    .filter(([, g]) => g && typeof g === 'object').map(([id, g]) => [id, { name: String(g.name || '').slice(0, 40), color: g.color in Groups.GROUP_COLORS ? g.color : 'grey', collapsed: !!g.collapsed }]);
+  const w = { kind, ses: Private.sessionFor(kind), closed: [], tabs: new Map(), groups: new Map(groups), activeId: null, panel: null, suggestions: [], openFolder: null, folderRect: null, lastSuggest: null, pending: false };
+  w.win = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    ...saved.bounds,
+    minWidth: 600,
+    minHeight: 400,
+    enableLargerThanScreen: true, // a fullscreen video's window covers the menu bar too (coverScreen)
+    backgroundColor: windowColor(kind),
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    trafficLightPosition: S.store.verticalTabs ? { x: 14, y: 16 } : { x: 14, y: 13 },
+    webPreferences: { preload: path.join(__dirname, 'ui', 'preload.js'), sandbox: true, contextIsolation: true },
+  });
+  windows.add(w);
+  S.lastW = w;
+  w.win.loadFile(path.join(__dirname, 'ui', 'index.html'), { query: { platform: process.platform } });
+  w.win.webContents.on('did-finish-load', () => { // bookmarks bar needs the list at startup
+    Data.sendLists();
+    Commands.sendState(w);
+    Menus.buildMenu(); // menu icons need a window to draw them
+    Downloads.sendDownloads();
+  });
+  w.win.on('focus', () => { S.lastW = w; if (w.coverBounds) w.win.setAlwaysOnTop(true, 'screen-saver'); });
+  w.win.on('blur', () => { if (w.coverBounds) w.win.setAlwaysOnTop(false); }); // a fullscreen video doesn't sit over other apps
+  // The green button or ⌃⌘F ends the window's fullscreen but not the page's: end that too, so the tabs and toolbar come back.
+  w.win.on('leave-full-screen', () => {
+    if (w.htmlExit) Tabs.endHtmlFull(w); // the page already left: show the tabs now the animation is done
+    else if (w.htmlFull) Tabs.active(w)?.executeJavaScript('document.exitFullscreen()', true).catch(() => {});
+  });
+  w.win.on('resize', () => { Tabs.layout(w); Overlays.hideOverlays(w); Overlays.hideView(w, w.toastView); Overlays.hideView(w, w.tabSearchView); if (w.findView.getVisible()) Tabs.placeFind(w); });
+  w.win.on('close', () => { // tabs are still there; closing the last tab saves an empty session
+    if (S.quitting || Private.isPrivate(w)) return; // private and Tor windows can't be reopened
+    if ([...windows].filter((x) => !Private.isPrivate(x)).length === 1) return Tabs.saveSession();
+    const snap = Tabs.snapshot(w);
+    if (!snap.tabs.some(Boolean)) return; // nothing worth reopening
+    S.closedWindows.push(snap);
+    if (S.closedWindows.length > 10) S.closedWindows.shift();
+    Data.saveClosedWindows();
+  });
+  w.win.on('closed', () => {
+    windows.delete(w);
+    for (const t of w.tabs.values()) t.view.webContents.close(); // stop its pages, sound included
+    for (const v of [w.suggestView, w.editView, w.dlView, w.findView, w.toastView, w.tabSearchView]) v?.webContents.close();
+    w.tabs.clear();
+    if (S.toastOffer?.w === w) { clearTimeout(S.toastTimer); S.toastOffer = null; }
+    if (S.lastW === w) S.lastW = [...windows].pop() || null;
+    if (!S.quitting && windows.size) Tabs.saveSession();
+    if (Private.isPrivate(w) && ![...windows].some((x) => x.kind === w.kind)) Private.endPrivate(w.kind);
+  });
+  Overlays.createSuggestView(w);
+  if (!empty) {
+    const ids = (Array.isArray(saved.tabs) ? saved.tabs : []).map((t) => (t?.entries?.length ? Tabs.createTab(w, null, t, true) : Tabs.createTab(w)));
+    Tabs.sortPinned(w);
+    if (ids.length) Tabs.activate(ids[saved.active] ?? ids[0]);
+    else Tabs.createTab(w);
+  }
+  return w;
+}
+
+// Runs `open` now, or once the first windows are open: links and files from other apps can come before them.
+const whenWindows = (open) => (S.pendingOpens ? S.pendingOpens.push(open) : open());
+
 Object.assign(module.exports, {
   uiTop, sideWidth, placeWindowButtons, BAR_HEIGHT, PANEL_WIDTH, NEWTAB, isNewTab, SEARCH, SUGGEST_ROW, SUGGEST_PAD,
-  windows, TOAST_W, TOAST_H, TOAST_MS, live, focusedW, tabOf, allTabs, frontWindow
+  windows, TOAST_W, TOAST_H, TOAST_MS, live, focusedW, tabOf, allTabs, frontWindow, windowColor, createWindow,
+  whenWindows
 });

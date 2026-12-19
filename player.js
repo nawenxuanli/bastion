@@ -4,7 +4,7 @@ const { ytTarget, playerUrl, ytKey } = require('./youtube');
 const S = require('./state');
 const Files = require('./files');
 const Guard = require('./guard');
-const Main = require('./main');
+const Menus = require('./menus');
 
 // Like DuckDuckGo's Duck Player: a YouTube video, Short or playlist opens in a page of Bastion's own,
 // bastion://player/<id> (bastion://player/?list=<id> for a playlist alone), which plays it in YouTube's
@@ -55,7 +55,7 @@ const RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 function playerSet(u) {
   if (u.searchParams.get('k') !== PLAYER_KEY) return new Response('Forbidden', { status: 403 });
   const yt = u.searchParams.get('yt'), rate = +u.searchParams.get('rate');
-  if (yt) { S.store.ytPlayer = yt === 'ask' ? 'ask' : yt === 'on'; Main.buildMenu(); }
+  if (yt) { S.store.ytPlayer = yt === 'ask' ? 'ask' : yt === 'on'; Menus.buildMenu(); }
   if (RATES.includes(rate)) S.store.ytRate = rate;
   Files.saveStore();
   const to = u.searchParams.get('to') || '';

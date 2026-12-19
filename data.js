@@ -6,9 +6,10 @@ const Win = require('./windows');
 const Guard = require('./guard');
 const Wallpaper = require('./wallpaper');
 const Toast = require('./toast');
+const Commands = require('./commands');
+const Menus = require('./menus');
 const Autofill = require('./autofill');
 const Private = require('./private');
-const Main = require('./main');
 
 const HISTORY_LIMIT = 5000;
 const saveBookmarks = () => Files.writeJson(Files.dataFile('bookmarks.json'), S.bookmarks);
@@ -19,17 +20,17 @@ function applyBookmarks(next) {
   ({ bookmarks: S.bookmarks, folders: S.folders } = next);
   saveBookmarks();
   saveFolders();
-  Main.sendState();
+  Commands.sendState();
   sendLists();
-  Main.buildMenu(); // Bookmarks menu lists them
+  Menus.buildMenu(); // Bookmarks menu lists them
   // Update new-tab tiles in place: a reload would take focus from the address bar.
   for (const [, t] of Win.allTabs()) if (Win.isNewTab(t.view.webContents.getURL())) t.view.webContents.executeJavaScript(`renderTiles(${newTabQuery().bm})`).catch(() => {});
 }
 const bmState = () => ({ bookmarks: S.bookmarks, folders: S.folders });
 const saveHistory = () => Files.writeJson(Files.dataFile('history.json'), S.history);
 let historyTimer;
-const saveClosedTabs = () => { Files.writeJson(Files.dataFile('closed-tabs.json'), S.closedTabs); Main.buildMenu(); }; // menu lists them
-const saveClosedWindows = () => { Files.writeJson(Files.dataFile('closed-windows.json'), S.closedWindows); Main.buildMenu(); }; // menu lists them
+const saveClosedTabs = () => { Files.writeJson(Files.dataFile('closed-tabs.json'), S.closedTabs); Menus.buildMenu(); }; // menu lists them
+const saveClosedWindows = () => { Files.writeJson(Files.dataFile('closed-windows.json'), S.closedWindows); Menus.buildMenu(); }; // menu lists them
 const saveHistorySoon = () => { clearTimeout(historyTimer); historyTimer = setTimeout(saveHistory, 2000); };
 
 function recordVisit(url, title) {
@@ -62,7 +63,7 @@ async function cacheFavicon(pageUrl, iconUrl) {
   S.favicons[host] = data;
   saveFaviconsSoon();
   sendLists();
-  Main.buildMenu(); // History and Bookmarks menus show icons
+  Menus.buildMenu(); // History and Bookmarks menus show icons
 }
 
 // Only the icons for entries actually shown.
