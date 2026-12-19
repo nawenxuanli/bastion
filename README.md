@@ -150,7 +150,14 @@ Privacy Notice, Licenses). See `PRIVACY.md` for every request Bastion makes, and
 
 ## Files
 
-- `main.js`: window, tabs, shields engine, menus
+- `main.js`: app startup: loads the modules below and wires app events
+- `boot.js`: picks this process's profile and sets its data folder (loaded first); `state.js`: shared state the modules read and replace (`S.store`, `S.history`, …); `files.js`: safe JSON saves and the settings file
+- `windows.js`: creating windows, the open-window list and UI sizes; `tabs.js`: tabs, their right-click menu, the session, find in page; `groups.js`: tab groups
+- `commands.js`: the state sent to each window's UI and the commands it sends back; `menus.js`: the menu bar and toolbar menus; `overlays.js`: address bar suggestions, tab search, bookmark editor, folder menus; `toast.js`: the Undo bar
+- `guard.js`: Guard's blocking rules and adblock engine; `private.js`: private and Tor windows, site permissions; `profiles.js`: profiles
+- `data.js`: saving bookmarks, history and favicons; `autofill.js`: passwords, addresses and cards; `downloads.js`: downloads
+- `player.js`: Bastion Player for YouTube; `archives.js`: saved pages and `.webarchive` files; `reading.js`: reading mode; `wallpaper.js`: new tab wallpaper
+- `updater.js`: update checks and Install and Restart; `settings.js`: the Settings window; `import.js`: Import from other browsers
 - `suggest.js`: address bar suggestion ranking (test: `node suggest.test.js`)
 - `bookmarks.js`: bookmark and folder operations (test: `node bookmarks.test.js`)
 - `logins.js`: which sites a saved login may fill (test: `node logins.test.js`)

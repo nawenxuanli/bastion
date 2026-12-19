@@ -1,4 +1,4 @@
-// YouTube addresses: which video, Short or playlist one plays, and the bastion://player address that plays it (main.js).
+// YouTube addresses: which video, Short or playlist one plays, and the bastion://player address that plays it (player.js).
 const YT_HOST = /^https:\/\/(?:(?:www\.|m\.)?youtube\.com|youtu\.be)\//;
 const YT_WATCH = /^https:\/\/(?:(?:www\.|m\.)?youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|live\/)|youtu\.be\/)([\w-]{11})(?![\w-])/;
 // What a YouTube address plays: { id, list, t } (a video, a playlist, or a video in a playlist), or null.
