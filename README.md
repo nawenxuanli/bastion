@@ -2,6 +2,8 @@
 
 A privacy-first desktop browser (Electron/Chromium) with built-in **Guard**: blocks ads, trackers, cosmetic ad slots and YouTube ads. No wallet, rewards, AI or VPN.
 
+Website and download: https://nawenxuanli.github.io/bastion/
+
 ## Run
 
 ```bash
