@@ -1,5 +1,14 @@
 # Bastion release notes
 
+## 0.9.1 (beta)
+
+**Fixed**
+
+- Settings… (⌘,) opens Settings again instead of a blank window.
+- Typing an IP address (like `192.168.1.1`, a router's page) opens it instead of searching for it.
+- Closing a window that used Reading Mode frees its memory.
+- ⌘Z only undoes what the bar at the bottom of the window shows.
+
 ## 0.9.0 (beta)
 
 The first beta on the way to 1.0. If you're coming from 0.1.0, download this version from the release page once;
