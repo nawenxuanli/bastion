@@ -7,6 +7,7 @@ const Overlays = require('./overlays');
 function showToast(w, text, action, ms = Win.TOAST_MS) {
   if (!Win.live(w)) return;
   if (S.toastOffer?.w && S.toastOffer.w !== w) Overlays.hideView(S.toastOffer.w, S.toastOffer.w.toastView); // one toast at a time
+  S.toastOffer = null; // its button went with it: ⌘Z must not run an offer no longer shown
   const [width, h] = w.win.getContentSize();
   w.win.contentView.addChildView(w.toastView);
   w.toastView.setBounds({ x: Math.round((width - Win.TOAST_W) / 2), y: h - Win.TOAST_H - 16, width: Win.TOAST_W, height: Win.TOAST_H });

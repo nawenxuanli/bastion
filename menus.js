@@ -186,7 +186,7 @@ function showWindowMenu(w) {
 function appItems(withServices) {
   return [
     { role: 'about' },
-    { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: Settings.showSettings },
+    { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: () => Settings.showSettings() },
     // macOS asks the user to confirm; the menu is rebuilt when the app becomes active again.
     app.isDefaultProtocolClient('https')
       ? { label: 'Bastion Is Your Default Browser', enabled: false }

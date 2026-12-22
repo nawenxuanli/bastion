@@ -98,7 +98,7 @@ function createWindow(saved = {}, empty = false, kind = 'normal') {
   w.win.on('closed', () => {
     windows.delete(w);
     for (const t of w.tabs.values()) t.view.webContents.close(); // stop its pages, sound included
-    for (const v of [w.suggestView, w.editView, w.dlView, w.findView, w.toastView, w.tabSearchView]) v?.webContents.close();
+    for (const v of [w.suggestView, w.editView, w.dlView, w.findView, w.toastView, w.tabSearchView, w.readerView]) v?.webContents.close();
     w.tabs.clear();
     if (S.toastOffer?.w === w) { clearTimeout(S.toastTimer); S.toastOffer = null; }
     if (S.lastW === w) S.lastW = [...windows].pop() || null;

@@ -384,7 +384,6 @@ const commands = {
     if (!ask(w, 'Clear all site data?', "Cookies, site storage and cache are deleted, so you'll be signed out of sites. This can't be undone. History and bookmarks are kept.", 'Clear Site Data')) return;
     const sessions = new Set([S.ses, ...[...Win.windows].map((x) => x.ses)]);
     await Promise.all([...sessions].flatMap((s) => [s.clearStorageData(), s.clearCache(), s.clearAuthCache()]).map((p) => p.catch(() => {})));
-    S.toastOffer = null; // nothing to undo: ⌘Z must not undo an older delete instead
     Toast.showToast(Win.live(w) ? w : Win.focusedW(), 'Cleared site data');
   },
   // ⌃⌘⌫: cookies only, in every session in use, after asking. Can't be undone.
@@ -392,14 +391,12 @@ const commands = {
     if (!ask(w, 'Clear all cookies?', "You'll be signed out of sites. This can't be undone. Other site data, history and bookmarks are kept.", 'Clear Cookies')) return;
     const sessions = new Set([S.ses, ...[...Win.windows].map((x) => x.ses)]);
     await Promise.all([...sessions].map((s) => s.clearStorageData({ storages: ['cookies'] }).catch(() => {})));
-    S.toastOffer = null; // nothing to undo: ⌘Z must not undo an older delete instead
     Toast.showToast(Win.live(w) ? w : Win.focusedW(), 'Cleared cookies');
   },
   // ⌃⇧⌘⌫: the HTTP cache of every session in use. Harmless (pages just load fresh), so no prompt.
   clearCache: async (_, w) => {
     const sessions = new Set([S.ses, ...[...Win.windows].map((x) => x.ses)]);
     await Promise.all([...sessions].map((s) => s.clearCache().catch(() => {})));
-    S.toastOffer = null; // nothing to undo: ⌘Z must not undo an older delete instead
     Toast.showToast(Win.live(w) ? w : Win.focusedW(), 'Cleared cache');
   },
   // ⌥⇧⌘S: the current site's storage (local storage, IndexedDB, service workers and their caches...) and the
@@ -423,7 +420,6 @@ const commands = {
       cookiesOnly || s.clearStorageData({ origin: url.origin, storages: ['filesystem', 'indexdb', 'localstorage', 'shadercache', 'websql', 'serviceworkers', 'cachestorage'] }).catch(() => {}),
     ]);
     if (Win.live(w) && !wc.isDestroyed()) wc.reload();
-    S.toastOffer = null; // nothing to undo: ⌘Z must not undo an older delete instead
     Toast.showToast(Win.live(w) ? w : Win.focusedW(), `Cleared ${what} for ${host}`);
   },
   clearCookiesHere: (_, w) => commands.clearSiteDataHere(true, w),
