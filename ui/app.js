@@ -297,7 +297,6 @@ window.bastion.onState((s) => {
   if (b.contains('show-bar') !== s.showBar) { b.toggle('show-bar', s.showBar); updateBarOverflow(); }
   $('star').hidden = !s.host;
   $('key').hidden = !/^https?:/.test(s.url);
-  b.toggle('has-logins', s.logins > 0);
   b.toggle('has-logins', s.logins > 0 || s.fillable);
   $('reader').hidden = !s.reader;
   b.toggle('reading', s.reader === 'on');

@@ -2,6 +2,7 @@
 const { app, Menu, clipboard, shell, powerSaveBlocker } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { execFile } = require('child_process');
 const S = require('./state');
 const Win = require('./windows');
 const Tabs = require('./tabs');
@@ -52,7 +53,11 @@ function watchDownloads(s) {
       d.received = item.getReceivedBytes();
       d.state = state; // completed | cancelled | interrupted
       d.item = null;
-      if (state === 'completed') app.dock?.downloadFinished(d.path); // bounces the Dock's Downloads stack
+      if (state === 'completed') {
+        // macOS's "downloaded from the internet" mark, as other browsers set it: Gatekeeper checks an app or script before it first opens.
+        execFile('xattr', ['-w', 'com.apple.quarantine', `0083;${Math.floor(Date.now() / 1000).toString(16)};Bastion;`, d.path], () => {});
+        app.dock?.downloadFinished(d.path); // bounces the Dock's Downloads stack
+      }
       if (state !== 'interrupted') d.dl = null; // only an interrupted one can be resumed
       sendDownloads();
     });

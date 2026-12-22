@@ -139,7 +139,8 @@ function showOverlay(w, items, rect, selected = -1) {
   if (!items.length) return hideView(w, w.suggestView);
   items = items.map((i) => ({ ...i, icon: S.favicons[Guard.hostOf(i.url)] || '' }));
   w.win.contentView.addChildView(w.suggestView); // re-adding raises it above tab views
-  w.suggestView.setBounds({ x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: items.length * Win.SUGGEST_ROW + Win.SUGGEST_PAD });
+  const room = w.win.getContentSize()[1] - Math.round(rect.y) - 8; // a long folder stops at the window's bottom and scrolls (ui/suggest.html)
+  w.suggestView.setBounds({ x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.max(Win.SUGGEST_ROW + Win.SUGGEST_PAD, Math.min(items.length * Win.SUGGEST_ROW + Win.SUGGEST_PAD, room)) });
   w.suggestView.webContents.send('suggestions', { items, selected });
   w.suggestView.setVisible(true);
 }
