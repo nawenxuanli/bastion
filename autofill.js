@@ -21,7 +21,7 @@ const Private = require('./private');
 // only happens when you ask. A login fills its own site, or a related one (www. or not, a subdomain or parent domain),
 // never an https login into an http page; cards only fill secure (https) pages. Showing or copying a password, and
 // filling or copying a card, asks for Touch ID, or the Mac's login password on Macs without it.
-let pendingUser = new Map(); // webContents id -> { username, at }: two-step logins give the username a page before
+let pendingUser = new Map(); // webContents id -> { username, at, origin }: two-step logins give the username a page before
 const typed = new Map(); // webContents id -> { origin, username, password }: typed, not submitted yet
 let authUntil = 0;
 const watchedPw = new Set();
@@ -154,7 +154,7 @@ function embeddedLogins(tab) {
   });
 }
 ipcMain.on('pw-user', (e, username) => {
-  if (pwTab(e) && typeof username === 'string') pendingUser.set(e.sender.id, { username: username.slice(0, 500), at: Date.now() });
+  if (pwTab(e) && typeof username === 'string') pendingUser.set(e.sender.id, { username: username.slice(0, 500), at: Date.now(), origin: originOf(e.senderFrame.url) });
 });
 ipcMain.on('pw-typed', (e, login) => {
   const tab = pwTab(e);
@@ -178,7 +178,7 @@ function pwForget(id) { typed.delete(id); pendingUser.delete(id); }
 function offerLogin(tab, origin, username, password, id) {
   if (!origin || (S.store.pwNever || []).includes(origin)) return;
   const earlier = pendingUser.get(id);
-  if (!username && earlier && Date.now() - earlier.at < 10 * 60_000) username = earlier.username;
+  if (!username && earlier && Date.now() - earlier.at < 10 * 60_000 && (earlier.origin === origin || related(earlier.origin, origin))) username = earlier.username; // only on the site it was typed on
   pendingUser.delete(id);
   const same = S.passwords.find((p) => p.origin === origin && p.username === username);
   if (same && reveal(same) === password) { same.used = Date.now(); savePasswords(); return; } // already saved

@@ -1,5 +1,5 @@
 // Menus: the macOS menu bar and the same menus opened from the toolbar (File, Edit, View, History, Bookmarks, Window, Help).
-const { app, Menu, dialog, nativeImage, webContents } = require('electron');
+const { app, BrowserWindow, Menu, dialog, nativeImage, webContents } = require('electron');
 const { pathToFileURL } = require('url');
 const path = require('path');
 const S = require('./state');
@@ -113,7 +113,8 @@ function fileItems(getW) {
     { label: 'Close All Private and Tor Windows', accelerator: 'Ctrl+Alt+Shift+CmdOrCtrl+W', click: () => Private.closeWindowsOf('private', 'tor') },
     { label: 'Close All Normal Windows', accelerator: 'Ctrl+Alt+CmdOrCtrl+W', click: Private.closeNormalWindows }, // Reopen Closed Window brings them back
     { label: 'Close All Windows', accelerator: 'Ctrl+CmdOrCtrl+W', click: Private.closeAllWindows }, // then Bastion quits
-    { label: 'Close Tab', accelerator: 'CmdOrCtrl+W', click: run('closeTab') },
+    // In front of the browser windows (Settings, a sign-in popup, DevTools), ⌘W closes that window, not a tab behind it.
+    { label: 'Close Tab', accelerator: 'CmdOrCtrl+W', click: () => { const f = BrowserWindow.getFocusedWindow(); if (f && ![...Win.windows].some((x) => x.win === f)) f.close(); else run('closeTab')(); } },
     { label: 'Reopen Closed Tab', accelerator: 'Shift+CmdOrCtrl+T', click: run('reopenTab') },
     { label: 'Reopen All Closed Tabs', accelerator: 'Alt+Shift+CmdOrCtrl+T', click: run('reopenAllTabs') },
     { label: 'Clear Closed Tabs…', accelerator: 'Ctrl+Alt+Shift+CmdOrCtrl+T', click: run('clearClosedTabs') },

@@ -393,9 +393,9 @@ const active = (w) => w?.tabs.get(w.activeId)?.view.webContents;
 
 function toUrl(input) {
   const s = input.trim();
-  if (/^[a-z][\w+.-]*:\/\//i.test(s) || /^(about|data):/i.test(s)) return s;
-  if (/^(localhost|\d{1,3}(\.\d{1,3}){3})(:\d+)?(\/|$)/.test(s)) return 'http://' + s; // a router or dev server, not a search
-  if (!/\s/.test(s) && /^[^/]+\.[a-z]{2,}(:\d+)?(\/.*)?$/i.test(s)) return 'https://' + s;
+  if (/^[a-z][\w+.-]*:\/\//i.test(s) || /^(about|data|mailto):/i.test(s)) return s;
+  if (/^(localhost|\d{1,3}(\.\d{1,3}){3}|\[[\da-f:.]+\])(:\d+)?(\/|$)/i.test(s)) return 'http://' + s; // a router or dev server, not a search
+  if (!/\s/.test(s) && /^[^/@]+\.[a-z]{2,}(:\d+)?(\/.*)?$/i.test(s)) return 'https://' + s; // an email address (an @ before the host) is a search
   return Win.SEARCH + encodeURIComponent(s);
 }
 
