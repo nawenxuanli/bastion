@@ -26,6 +26,7 @@ function createSuggestView(w) {
   w.dlView = createOverlay(w, 'dl-address.html');
   w.findView = createOverlay(w, 'find.html');
   w.toastView = createOverlay(w, 'toast.html');
+  w.loginView = createOverlay(w, 'login.html');
   w.tabSearchView = createOverlay(w, 'tabsearch.html');
   w.tabSearchView.webContents.on('blur', () => { w.tabSearchHidden = Date.now(); hideView(w, w.tabSearchView); }); // click elsewhere closes it
 }
@@ -111,13 +112,13 @@ function suggestMenu(w, url) {
 }
 
 // Right-click menu for one visit in the history panel.
-function historyMenu(w, time) {
-  const h = S.history.find((x) => x.time === time);
+function historyMenu(w, { time, url } = {}) {
+  const h = S.history.find((x) => x.time === time && x.url === url);
   if (!h) return;
   Menu.buildFromTemplate([
     { label: 'Open in New Tab', click: () => Tabs.createTab(w, h.url) },
     { type: 'separator' },
-    { label: 'Delete from History', click: () => Commands.commands.removeHistory(time, w) },
+    { label: 'Delete from History', click: () => Commands.commands.removeHistory(h, w) },
   ]).popup({ window: w.win });
 }
 

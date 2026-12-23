@@ -68,6 +68,13 @@ app.whenReady().then(async () => {
 });
 
 // Save all windows before they start closing, so quitting brings every window back.
-app.on('before-quit', () => { Tabs.saveSession(); S.quitting = true; Files.saveStore(); Data.saveHistory(); for (const d of S.downloads) d.item?.cancel(); }); // a cancelled download's partial file is deleted
+app.on('before-quit', (e) => {
+  if (!Downloads.okToQuit()) {
+    e.preventDefault();
+    if (!Win.windows.size) Win.createWindow(Files.readJson('session.json').windows?.[0]); // the last window had closed: bring it back
+    return;
+  }
+  Tabs.saveSession(); S.quitting = true; Files.saveStore(); Data.saveHistory(); for (const d of S.downloads) d.item?.cancel();
+}); // a cancelled download's partial file is deleted
 app.on('window-all-closed', () => app.quit());
 app.on('will-quit', Private.stopTor);

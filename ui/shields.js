@@ -99,7 +99,7 @@ function protect({ seed, noCookies }) {
       for (let k = Math.min(16, w * h); k > 0; k--) data[Math.floor(r() * w * h) * 4 + Math.floor(r() * 3)] ^= 1;
     };
     // Canvases on the page, and OffscreenCanvas (in the page or a worker).
-    const getImageData = (win.CanvasRenderingContext2D || win.OffscreenCanvasRenderingContext2D)?.prototype.getImageData;
+    const onPage = win.CanvasRenderingContext2D?.prototype.getImageData, offscreen = win.OffscreenCanvasRenderingContext2D?.prototype.getImageData;
     for (const C2D of [win.CanvasRenderingContext2D?.prototype, win.OffscreenCanvasRenderingContext2D?.prototype]) {
       patch(C2D, 'getImageData', (orig) => function (...a) { const img = orig.apply(this, a); perturb(img.data, img.width, img.height); return img; });
     }
@@ -110,7 +110,7 @@ function protect({ seed, noCookies }) {
       c.height = canvas.height;
       const x = c.getContext('2d');
       x.drawImage(canvas, 0, 0);
-      const img = getImageData.call(x, 0, 0, c.width, c.height); // throws for a canvas with another site's images, as the original would
+      const img = (canvas.ownerDocument ? onPage : offscreen).call(x, 0, 0, c.width, c.height); // throws for a canvas with another site's images, as the original would
       perturb(img.data, c.width, c.height);
       x.putImageData(img, 0, 0);
       return c;

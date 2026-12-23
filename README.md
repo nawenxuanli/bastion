@@ -155,7 +155,7 @@ Privacy Notice, Licenses). See `PRIVACY.md` for every request Bastion makes, and
 
 - `main.js`: app startup: loads the modules below and wires app events
 - `boot.js`: picks this process's profile and sets its data folder (loaded first); `state.js`: shared state the modules read and replace (`S.store`, `S.history`, …); `files.js`: safe JSON saves and the settings file
-- `windows.js`: creating windows, the open-window list and UI sizes; `tabs.js`: tabs, their right-click menu, the session, find in page; `groups.js`: tab groups
+- `windows.js`: creating windows, the open-window list and UI sizes; `tabs.js`: tabs, their right-click menu, the session, find in page; `groups.js`: tab groups; `pagemenu.js`: the right-click menu on pages; `signin.js`: the sign-in panel for sites that ask through the browser
 - `commands.js`: the state sent to each window's UI and the commands it sends back; `menus.js`: the menu bar and toolbar menus; `overlays.js`: address bar suggestions, tab search, bookmark editor, folder menus; `toast.js`: the Undo bar
 - `guard.js`: Guard's blocking rules and adblock engine; `private.js`: private and Tor windows, site permissions; `profiles.js`: profiles
 - `data.js`: saving bookmarks, history and favicons; `autofill.js`: passwords, addresses and cards; `downloads.js`: downloads

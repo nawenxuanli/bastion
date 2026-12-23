@@ -66,6 +66,17 @@ async function cacheFavicon(pageUrl, iconUrl) {
   Menus.buildMenu(); // History and Bookmarks menus show icons
 }
 
+// Forget the icons of sites nothing lists any more, so favicons.json doesn't name sites you deleted. Returns an undo.
+function dropIcons() {
+  const lists = [S.history, S.bookmarks, S.passwords.map((p) => ({ url: p.origin })), S.closedTabs.map((t) => t.entries[t.index] || {})];
+  const keep = new Set(lists.flat().map((x) => Guard.hostOf(x.url)));
+  const gone = Object.entries(S.favicons).filter(([host]) => !keep.has(host));
+  const save = () => Files.writeJson(Files.dataFile('favicons.json'), S.favicons);
+  S.favicons = Object.fromEntries(Object.entries(S.favicons).filter(([host]) => keep.has(host)));
+  save();
+  return () => { S.favicons = { ...Object.fromEntries(gone), ...S.favicons }; save(); };
+}
+
 // Only the icons for entries actually shown.
 function iconsFor(entries) {
   const out = {};
@@ -97,10 +108,11 @@ function deleteHistory(w, drop, text) {
   if (!removed.length) return;
   S.history = S.history.filter((h) => !drop(h));
   saveHistory();
+  const putIconsBack = dropIcons();
   sendLists();
   Toast.offerUndo(w, text, () => {
-    const have = new Set(S.history.map((h) => h.time));
-    S.history = [...S.history, ...removed.filter((h) => !have.has(h.time))].sort((a, b) => b.time - a.time);
+    putIconsBack();
+    S.history = [...S.history, ...removed].sort((a, b) => b.time - a.time);
     saveHistory();
     sendLists();
   }, () => deleteHistory(Win.live(w) ? w : Win.focusedW(), drop, text));
@@ -108,5 +120,5 @@ function deleteHistory(w, drop, text) {
 
 Object.assign(module.exports, {
   HISTORY_LIMIT, applyBookmarks, bmState, saveHistory, saveClosedTabs, saveClosedWindows, saveHistorySoon, recordVisit,
-  cacheFavicon, sendLists, newTabQuery, deleteHistory
+  cacheFavicon, dropIcons, sendLists, newTabQuery, deleteHistory
 });

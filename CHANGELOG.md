@@ -1,13 +1,39 @@
 # Bastion release notes
 
+## Unreleased
+
+**New**
+
+- Right-click a web page for a menu: open, copy or download links and images, copy or search for selected text, paste, spelling suggestions, Back, Forward and Reload.
+- Sites that ask for a username and password through the browser (routers, printers) show a sign-in panel.
+- Sites can share your screen, after you allow it.
+
+**Fixed**
+
+- A tab that closes itself no longer leaves a dead tab behind that stopped the session being saved.
+- Pages keep their link to a tab they open, so more sign-ins finish, and a form that opens a new tab sends what you typed.
+- ⌘-click and middle-click open a tab in the background; ⇧-click opens a full Bastion window.
+- A page with unsaved changes asks before you leave it, instead of doing nothing.
+- ⌘W in Developer Tools closes them, not the tab. Reload, Back, Zoom and Print act on a sign-in popup when it's in front.
+- `mailto:` and other apps' addresses open that app when you type them, and leave no blank tab when a page opens them. Allowing one kind of link no longer allows every kind, and allowing the microphone no longer allows the camera.
+- Clearing history also forgets the icons of the sites in it. Deleting one entry deletes only that entry.
+- Fingerprinting protection covers offscreen canvases in pages.
+- Addresses like `example.com?q=1`, `пример.рф` and `view-source:…` open instead of being searched for, and typing `https://` or `www.` still shows suggestions.
+- Quitting asks first while something is downloading. A tab opened only to download a file closes itself.
+- Windows no longer open off the screen, and closing a tab during a fullscreen video brings the window back.
+- A site can't open a made-up `data:` page in a new tab.
+- Imports keep folders with blank names apart, read passwords saved without `https://`, and no longer fail on an odd character.
+- Reopened tabs return to their group, and a normal tab reopened from a private window opens in a normal one.
+- A full disk or an unreadable wallpaper image shows a message instead of an error.
+
 ## 0.9.2 (beta)
 
 **Fixed**
 
 - Files you download get macOS's "downloaded from the internet" mark, so macOS checks a downloaded app before it first opens.
-- ⌘W in Settings, a sign-in popup or Developer Tools closes that window, not a tab behind it.
+- ⌘W in Settings or a sign-in popup closes that window, not a tab behind it.
 - A bookmarks bar folder with many bookmarks scrolls instead of running off the bottom of the window.
-- Typing an email address in the address bar searches for it; `mailto:` addresses open your mail app.
+- Typing an email address in the address bar searches for it.
 - An IPv6 address like `[::1]:3000` opens instead of being searched for.
 - A username typed on one site is no longer offered with a password saved on another.
 

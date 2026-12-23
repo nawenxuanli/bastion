@@ -26,6 +26,8 @@ assert.equal(t.children[0].children[1].children[0].url, 'https://b.example/x?y=1
 assert.equal(t.children[0].children.length, 2, 'javascript: bookmarklets are left out');
 assert.equal(t.children[1].url, 'https://c.example/', 'a bookmark after a nested folder lands back at the top');
 
+assert.equal(I.parseBookmarksHtml('<DL><DT><A HREF="https://a.example/">caf&#xe9; &#233; &apos; &#99999999;</A></DL>').children[0].title, 'café é \' &#99999999;', 'hex codes read; an impossible one is left as written');
+
 // --- Chrome Bookmarks JSON
 const chrome = I.chromeTree({ roots: {
   bookmark_bar: { type: 'folder', name: 'Bookmarks bar', children: [{ type: 'url', name: 'A', url: 'https://a.example/' }, { type: 'folder', name: 'Work', children: [{ type: 'url', name: 'W', url: 'https://w.example/' }] }, { type: 'url', name: 'settings', url: 'chrome://settings' }] },
@@ -53,6 +55,9 @@ const partial = I.mergeTree(s0, { name: '', children: [{ name: 'Old', children: 
 assert.ok(!partial.state.folders.some((f) => f.name === 'Old'), 'a folder with nothing new is skipped');
 assert.equal(partial.skipped, 1);
 
+const blank = I.mergeTree({ bookmarks: [], folders: [] }, { children: [{ name: 'Real', children: [{ url: 'https://a.example/' }] }, { name: '  ', children: [{ url: 'https://b.example/' }] }] }, 'X');
+assert.notEqual(blank.state.bookmarks[0].folder, blank.state.bookmarks[1].folder, 'a folder with a blank name gets its own folder');
+
 // --- history
 const h = I.mergeHistory([{ url: 'https://a.example/', title: 'a', time: 50 }], [
   { url: 'https://a.example/', title: 'dup', time: 100 }, { url: 'https://b.example/', title: 'b', time: 80 }, { url: 'https://c.example/', title: 'c', time: 10 }, { url: 'file:///x', title: 'f', time: 90 },
@@ -71,6 +76,8 @@ assert.deepEqual(I.loginsFromCsv('"url","username","password","httpRealm","formA
   [{ url: 'https://f.example', username: 'fox', password: 'pw' }], 'Firefox format');
 assert.equal(I.loginsFromCsv('a,b\n1,2\n'), null, 'not a password file');
 assert.equal(I.loginsFromCsv(''), null);
+
+assert.deepEqual(I.loginsFromCsv('url,username,password\nexample.com,me,pw\nandroid://com.x.y,u,p\n'), [{ url: 'https://example.com', username: 'me', password: 'pw' }], 'an address without https://');
 
 // --- reading real browser files: a fake Application Support with Chrome and Firefox
 const { DatabaseSync } = require('node:sqlite');

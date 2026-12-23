@@ -39,13 +39,16 @@ async function chooseWallpaperImage(w) {
   if (r.canceled || !src) return;
   const ext = path.extname(src).slice(1).toLowerCase();
   if (!IMAGE_TYPES.includes(ext)) return;
-  if (fs.statSync(src).size > 40 * 1024 * 1024) { if (Win.live(w)) dialog.showMessageBox(w.win, { message: 'That image is too large', detail: 'Choose an image under 40 MB.', buttons: ['OK'] }); return; }
-  const dir = WALLPAPER_DIR();
-  fs.mkdirSync(dir, { recursive: true });
-  const name = `custom-${Date.now()}.${ext}`;
-  fs.copyFileSync(src, path.join(dir, name));
-  for (const f of fs.readdirSync(dir)) if (f !== name) fs.rmSync(path.join(dir, f), { force: true });
-  setWallpaper(`image:${name}`);
+  const warn = (message, detail) => { if (Win.live(w)) dialog.showMessageBox(w.win, { message, detail, buttons: ['OK'] }); };
+  try {
+    if (fs.statSync(src).size > 40 * 1024 * 1024) return warn('That image is too large', 'Choose an image under 40 MB.');
+    const dir = WALLPAPER_DIR();
+    fs.mkdirSync(dir, { recursive: true });
+    const name = `custom-${Date.now()}.${ext}`;
+    fs.copyFileSync(src, path.join(dir, name));
+    for (const f of fs.readdirSync(dir)) if (f !== name) fs.rmSync(path.join(dir, f), { force: true });
+    setWallpaper(`image:${name}`);
+  } catch (e) { warn('Bastion can’t use that image', e.message); }
 }
 function wallpaperItems(getW) {
   const cur = S.store.wallpaper || 'scene:rampart';

@@ -22,4 +22,5 @@ assert.deepStrictEqual(rankSuggestions('zzz', bookmarks, history), []);
 // Limit respected.
 assert.strictEqual(rankSuggestions('o', bookmarks, history, 1).length, 1);
 
+for (const typed of ['https://git', 'www.git', 'https://www.git']) assert.equal(rankSuggestions(typed, [{ url: 'https://github.com/', title: 'x' }], []).length, 1, typed);
 console.log('suggest.test.js: all passed');

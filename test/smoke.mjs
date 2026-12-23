@@ -62,6 +62,15 @@ try {
   const got = await waitFor(() => fs.existsSync(path.join(dl, 'smoke.bin')) && fs.statSync(path.join(dl, 'smoke.bin')).size === file.length, 15_000);
   check('download arrives intact', got && fs.readFileSync(path.join(dl, 'smoke.bin')).equals(file));
 
+  // A page keeps its link to a tab it opens, and a tab that closes itself leaves the strip.
+  const tabs = () => ui.ev("document.querySelectorAll('.tab').length");
+  const before = await tabs();
+  await page.ev("window.child = window.open('/child'); !!window.child");
+  const linked = await waitFor(() => page.ev("window.child?.location.pathname === '/child'"), 10_000);
+  const opened = await waitFor(async () => (await tabs()) === before + 1, 5000);
+  await page.ev('window.child?.close()');
+  check('a tab the page opened stays linked and can close itself', linked && opened && await waitFor(async () => (await tabs()) === before, 5000));
+
   await page.send('Page.navigate', { url: `http://127.0.0.1:${closed}/` });
   const errText = await waitFor(async () => { const p = await attach((u) => u.startsWith(`http://127.0.0.1:${closed}`)); const t = await p?.ev('document.body.innerText'); p?.close(); return /isn't answering/.test(t || '') && t; });
   check('failed load shows an error page', !!errText);
