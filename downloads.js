@@ -1,5 +1,5 @@
 // Downloads: saving files, the downloads menu and badge, Download Addresses, and resuming after sleep or a dropped connection.
-const { app, Menu, clipboard, shell, powerSaveBlocker } = require('electron');
+const { app, Menu, clipboard, dialog, shell, powerSaveBlocker } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
@@ -30,7 +30,10 @@ function freeDownloadPath(dir, name) {
 function watchDownloads(s) {
   if (watchedSessions.has(s)) return;
   watchedSessions.add(s);
-  s.on('will-download', (_, item) => {
+  s.on('will-download', (_, item, wc) => {
+    // A link that opened a new tab only to download leaves nothing in it: close it.
+    const t = wc && Win.tabOf(wc.id);
+    if (t && !t.later && /^(about:blank)?$/.test(wc.getURL()) && t.w.tabs.size > 1) setImmediate(() => { if (!wc.isDestroyed()) Tabs.closeTab(wc.id, t.opener); });
     let d = resuming.get(item.getSavePath()); // Resume from Copied Address: the same entry carries on, in the same file
     if (d) {
       resuming.delete(d.path);
@@ -64,6 +67,14 @@ function watchDownloads(s) {
     if (item.getState() === 'interrupted') item.resume(); // createInterruptedDownload's item waits for resume()
     sendDownloads();
   });
+}
+// Quitting cancels what's still downloading, so ask first (once: an update asks before it starts quitting). True: go ahead.
+let quitAgreed = false;
+function okToQuit() {
+  const n = S.downloads.filter((d) => d.item).length;
+  const w = Win.focusedW();
+  const o = { type: 'warning', message: `Quit and cancel ${n === 1 ? 'a download' : `${n} downloads`}?`, detail: 'What has been downloaded so far is deleted.', buttons: ['Quit', 'Keep Downloading'], defaultId: 1, cancelId: 1 };
+  return (quitAgreed ||= !n || (Win.live(w) ? dialog.showMessageBoxSync(w.win, o) : dialog.showMessageBoxSync(o)) === 0);
 }
 // The toolbar button's state, per window: how many downloads, how many running, and their overall progress (0..1, or -1 if unknown).
 function sendDownloads() {
@@ -191,6 +202,6 @@ async function showActiveDownloadsMenu(w) {
 }
 
 Object.assign(module.exports, {
-  watchDownloads, sendDownloads, showDownloadsMenu, showDownloadPanel, downloadAddresses, resumeAfterWake,
+  watchDownloads, okToQuit, sendDownloads, showDownloadsMenu, showDownloadPanel, downloadAddresses, resumeAfterWake,
   showActiveDownloadsMenu
 });

@@ -18,6 +18,20 @@ const Updater = require('./updater');
 const Settings = require('./settings');
 const Import = require('./import');
 
+// The page a View or File command acts on: the sign-in popup in front, if one is, else the window's tab (none behind Settings).
+function frontPage(getW) {
+  const f = BrowserWindow.getFocusedWindow();
+  if (f && f === S.settingsWin) return null;
+  return f && ![...Win.windows].some((x) => x.win === f) ? f.webContents : Tabs.active(getW());
+}
+// ⌘W closes what's in front: Developer Tools (not one of our windows, so found by their page), Settings or a popup, else the tab.
+function closeFront(closeTab) {
+  const inspected = webContents.getAllWebContents().find((wc) => !wc.isDestroyed() && wc.isDevToolsFocused());
+  if (inspected) return inspected.closeDevTools();
+  const f = BrowserWindow.getFocusedWindow();
+  if (f && ![...Win.windows].some((x) => x.win === f)) f.close(); else closeTab();
+}
+
 // A saved tab's title for a menu, cut to `max` characters.
 function pageLabel(t, max = 60) {
   const page = t?.entries[t.index] || {};
@@ -113,8 +127,7 @@ function fileItems(getW) {
     { label: 'Close All Private and Tor Windows', accelerator: 'Ctrl+Alt+Shift+CmdOrCtrl+W', click: () => Private.closeWindowsOf('private', 'tor') },
     { label: 'Close All Normal Windows', accelerator: 'Ctrl+Alt+CmdOrCtrl+W', click: Private.closeNormalWindows }, // Reopen Closed Window brings them back
     { label: 'Close All Windows', accelerator: 'Ctrl+CmdOrCtrl+W', click: Private.closeAllWindows }, // then Bastion quits
-    // In front of the browser windows (Settings, a sign-in popup, DevTools), ⌘W closes that window, not a tab behind it.
-    { label: 'Close Tab', accelerator: 'CmdOrCtrl+W', click: () => { const f = BrowserWindow.getFocusedWindow(); if (f && ![...Win.windows].some((x) => x.win === f)) f.close(); else run('closeTab')(); } },
+    { label: 'Close Tab', accelerator: 'CmdOrCtrl+W', click: () => closeFront(run('closeTab')) },
     { label: 'Reopen Closed Tab', accelerator: 'Shift+CmdOrCtrl+T', click: run('reopenTab') },
     { label: 'Reopen All Closed Tabs', accelerator: 'Alt+Shift+CmdOrCtrl+T', click: run('reopenAllTabs') },
     { label: 'Clear Closed Tabs…', accelerator: 'Ctrl+Alt+Shift+CmdOrCtrl+T', click: run('clearClosedTabs') },
@@ -124,7 +137,7 @@ function fileItems(getW) {
     { label: 'Open Location', accelerator: 'CmdOrCtrl+L', click: () => { const w = getW(); if (!w) return; w.win.webContents.focus(); w.win.webContents.send('focus-url'); } },
     { label: 'Import Bookmarks and History…', click: () => Import.importBrowserData(getW()) },
     { label: 'Import Passwords…', click: () => Import.importPasswords(getW()) },
-    { label: 'Print…', accelerator: 'CmdOrCtrl+P', click: () => Tabs.active(getW())?.print({}, () => {}) }, // the macOS dialog's PDF menu saves as PDF
+    { label: 'Print…', accelerator: 'CmdOrCtrl+P', click: () => frontPage(getW)?.print({}, () => {}) }, // the macOS dialog's PDF menu saves as PDF
   ];
 }
 
@@ -257,11 +270,11 @@ function showHelpMenu(w) {
 // The View menu's commands, acting on the window getW gives.
 function viewItems(getW) {
   const run = (name, arg) => () => { const w = getW(); if (w) Commands.commands[name](arg, w); };
-  const zoom = (by) => () => { const wc = Tabs.active(getW()); if (wc) wc.setZoomLevel(by ? wc.getZoomLevel() + by : 0); };
+  const zoom = (by) => () => { const wc = frontPage(getW); if (wc) wc.setZoomLevel(by ? wc.getZoomLevel() + by : 0); };
   return [
-    { label: 'Reload', accelerator: 'CmdOrCtrl+R', click: run('reload') },
-    { label: 'Back', accelerator: 'CmdOrCtrl+[', click: run('back') },
-    { label: 'Forward', accelerator: 'CmdOrCtrl+]', click: run('forward') },
+    { label: 'Reload', accelerator: 'CmdOrCtrl+R', click: () => frontPage(getW)?.reload() },
+    { label: 'Back', accelerator: 'CmdOrCtrl+[', click: () => frontPage(getW)?.navigationHistory.goBack() },
+    { label: 'Forward', accelerator: 'CmdOrCtrl+]', click: () => frontPage(getW)?.navigationHistory.goForward() },
     { label: 'Next Tab', accelerator: 'Ctrl+Tab', click: run('cycle', 1) },
     { label: 'Previous Tab', accelerator: 'Ctrl+Shift+Tab', click: run('cycle', -1) },
     { label: 'Search Tabs…', accelerator: 'Shift+CmdOrCtrl+A', click: run('tabSearch') },
@@ -277,7 +290,7 @@ function viewItems(getW) {
     { label: 'Zoom Out', accelerator: 'CmdOrCtrl+-', click: zoom(-0.5) },
     { label: 'Actual Size', accelerator: 'CmdOrCtrl+0', click: zoom(0) },
     { label: 'New Tab Wallpaper', submenu: Wallpaper.wallpaperItems(getW) },
-    { label: 'Developer Tools', accelerator: 'Alt+CmdOrCtrl+I', click: () => Tabs.active(getW())?.openDevTools({ mode: 'detach' }) },
+    { label: 'Developer Tools', accelerator: 'Alt+CmdOrCtrl+I', click: () => frontPage(getW)?.openDevTools({ mode: 'detach' }) },
   ];
 }
 

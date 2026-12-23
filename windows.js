@@ -1,5 +1,5 @@
 // Windows: creating windows, the set of open ones, which one is in front, finding a tab, and the sizes the browser UI is drawn at.
-const { app, BrowserWindow, nativeTheme } = require('electron');
+const { app, BrowserWindow, nativeTheme, screen } = require('electron');
 const path = require('path');
 const S = require('./state');
 const Data = require('./data');
@@ -10,6 +10,7 @@ const Commands = require('./commands');
 const Menus = require('./menus');
 const Downloads = require('./downloads');
 const Private = require('./private');
+const SignIn = require('./signin');
 
 const UI_HEIGHT = 84; // tab strip + toolbar, must match ui/style.css
 const TOOLBAR_HEIGHT = 44; // the toolbar alone: with vertical tabs there's no tab strip above it
@@ -21,7 +22,7 @@ const placeWindowButtons = (w) => { if (process.platform === 'darwin' && live(w)
 const BAR_HEIGHT = 32; // bookmarks bar, must match ui/style.css
 const PANEL_WIDTH = 340; // shields panel, must match ui/style.css
 const NEWTAB = path.join(__dirname, 'ui', 'newtab.html');
-const isNewTab = (u) => u.startsWith('file:') && u.includes('newtab.html');
+const isNewTab = (u) => /^file:[^?#]*\/ui\/newtab\.html([?#]|$)/.test(u);
 const SEARCH = 'https://duckduckgo.com/?q=';
 const SUGGEST_ROW = 48; // row height + padding, must match ui/suggest.html
 const SUGGEST_PAD = 12;
@@ -53,6 +54,16 @@ const windowColor = (kind) => (nativeTheme.shouldUseDarkColors
   : { private: '#e4dff2', tor: '#e7deee' }[kind] || '#e8e9ec');
 app.whenReady().then(() => nativeTheme.on('updated', () => { for (const w of windows) if (live(w)) w.win.setBackgroundColor(windowColor(w.kind)); }));
 
+// Where a window goes: where it was, unless its top can't be reached there (a display unplugged since, or many windows each
+// opened a little lower than the last).
+function reachable(b) {
+  if (!b) return {};
+  const shows = ({ workArea: a }) => Math.min(b.x + b.width, a.x + a.width) - Math.max(b.x, a.x) >= 100 && b.y >= a.y - 40 && b.y <= a.y + a.height - 40;
+  if (![b.x, b.y, b.width, b.height].every(Number.isFinite)) return {};
+  if (screen.getAllDisplays().some(shows)) return b;
+  const a = screen.getPrimaryDisplay().workArea;
+  return { x: a.x, y: a.y, width: Math.min(b.width, a.width), height: Math.min(b.height, a.height) };
+}
 function createWindow(saved = {}, empty = false, kind = 'normal') {
   const groups = Object.entries(saved.groups && typeof saved.groups === 'object' ? saved.groups : {})
     .filter(([, g]) => g && typeof g === 'object').map(([id, g]) => [id, { name: String(g.name || '').slice(0, 40), color: g.color in Groups.GROUP_COLORS ? g.color : 'grey', collapsed: !!g.collapsed }]);
@@ -60,7 +71,7 @@ function createWindow(saved = {}, empty = false, kind = 'normal') {
   w.win = new BrowserWindow({
     width: 1280,
     height: 820,
-    ...saved.bounds,
+    ...reachable(saved.bounds),
     minWidth: 600,
     minHeight: 400,
     enableLargerThanScreen: true, // a fullscreen video's window covers the menu bar too (coverScreen)
@@ -85,7 +96,7 @@ function createWindow(saved = {}, empty = false, kind = 'normal') {
     if (w.htmlExit) Tabs.endHtmlFull(w); // the page already left: show the tabs now the animation is done
     else if (w.htmlFull) Tabs.active(w)?.executeJavaScript('document.exitFullscreen()', true).catch(() => {});
   });
-  w.win.on('resize', () => { Tabs.layout(w); Overlays.hideOverlays(w); Overlays.hideView(w, w.toastView); Overlays.hideView(w, w.tabSearchView); if (w.findView.getVisible()) Tabs.placeFind(w); });
+  w.win.on('resize', () => { Tabs.layout(w); Overlays.hideOverlays(w); Overlays.hideView(w, w.toastView); Overlays.hideView(w, w.tabSearchView); if (w.findView.getVisible()) Tabs.placeFind(w); SignIn.showSignIn(w); });
   w.win.on('close', () => { // tabs are still there; closing the last tab saves an empty session
     if (S.quitting || Private.isPrivate(w)) return; // private and Tor windows can't be reopened
     if ([...windows].filter((x) => !Private.isPrivate(x)).length === 1) return Tabs.saveSession();
@@ -98,7 +109,7 @@ function createWindow(saved = {}, empty = false, kind = 'normal') {
   w.win.on('closed', () => {
     windows.delete(w);
     for (const t of w.tabs.values()) t.view.webContents.close(); // stop its pages, sound included
-    for (const v of [w.suggestView, w.editView, w.dlView, w.findView, w.toastView, w.tabSearchView, w.readerView]) v?.webContents.close();
+    for (const v of [w.suggestView, w.editView, w.dlView, w.findView, w.toastView, w.tabSearchView, w.loginView, w.readerView]) v?.webContents.close();
     w.tabs.clear();
     if (S.toastOffer?.w === w) { clearTimeout(S.toastTimer); S.toastOffer = null; }
     if (S.lastW === w) S.lastW = [...windows].pop() || null;

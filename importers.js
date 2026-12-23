@@ -10,7 +10,11 @@ const path = require('path');
 const B = require('./bookmarks');
 
 const web = (u) => /^https?:\/\//i.test(String(u || ''));
-const decode = (s) => String(s).replace(/&(amp|lt|gt|quot|#39|#x27|#(\d+));/g, (_, e, n) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", '#x27': "'" }[e] ?? String.fromCodePoint(Number(n))));
+const decode = (s) => String(s).replace(/&(?:(amp|lt|gt|quot|apos)|#x([\da-f]+)|#(\d+));/gi, (all, name, hex, dec) => {
+  if (name) return { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }[name.toLowerCase()];
+  const n = hex ? parseInt(hex, 16) : Number(dec);
+  return n <= 0x10ffff ? String.fromCodePoint(n) : all; // no such character: leave it as written
+});
 
 // Netscape bookmarks HTML: <DT><H3>Folder</H3><DL><p> ... </DL>, <DT><A HREF="...">Title</A>.
 function parseBookmarksHtml(html) {
@@ -55,7 +59,7 @@ function mergeTree(s, tree, rootName) {
   let added = 0, skipped = 0;
   const hasNew = (n) => n.children.some((c) => (c.children ? hasNew(c) : !seen.has(c.url)));
   const into = (state, node, parent) => {
-    state = B.addFolder(state, node.name || 'Folder', parent);
+    state = B.addFolder(state, String(node.name || '').trim() || 'Folder', parent);
     const id = state.folders.at(-1).id;
     const now = Date.now();
     for (const c of node.children) {
@@ -104,7 +108,8 @@ function loginsFromCsv(text) {
   const col = (...names) => head.findIndex((h) => names.includes(h.trim().toLowerCase()));
   const u = col('url', 'login_uri', 'website', 'web site', 'origin'), n = col('username', 'login_username', 'login', 'user name', 'email'), p = col('password', 'login_password');
   if (u < 0 || p < 0) return null; // not a password export
-  return rows.map((r) => ({ url: (r[u] || '').trim(), username: n < 0 ? '' : (r[n] || '').trim(), password: r[p] || '' })).filter((x) => web(x.url) && x.password);
+  const site = (s) => (/^[^\s/:@]+\.[^\s/:@]+(:\d+)?(\/|$)/.test(s) ? `https://${s}` : s); // some exports leave https:// out
+  return rows.map((r) => ({ url: site((r[u] || '').trim()), username: n < 0 ? '' : (r[n] || '').trim(), password: r[p] || '' })).filter((x) => web(x.url) && x.password);
 }
 
 // ---------- reading another browser's files ----------

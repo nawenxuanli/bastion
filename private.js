@@ -1,5 +1,5 @@
 // Private and Tor windows: their own throwaway sessions, site permission prompts, and the Tor process.
-const { app, session, Menu, dialog } = require('electron');
+const { app, session, Menu, dialog, desktopCapturer, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -45,18 +45,28 @@ const SITE_ASK = {
 };
 const siteAnswers = new WeakMap(); // session -> Map(`${origin} ${permission}` -> true | false | Promise while asking)
 const answersOf = (s) => siteAnswers.get(s) || siteAnswers.set(s, new Map()).get(s);
-// shortcut: a media answer covers camera and microphone together; ask per device if sites need finer control.
+// What an answer covers: the camera and the microphone each, and each kind of link to another app, not all of them.
+const answerKeys = (origin, permission, d) => (permission === 'media' ? (d.mediaTypes?.length ? d.mediaTypes : ['audio', 'video'])
+  : permission === 'openExternal' ? [String(d.externalURL || '').split(':')[0].toLowerCase()] : ['']).map((x) => `${origin} ${permission} ${x}`);
 function askSite(s, wc, permission, details) {
   const t = Win.tabOf(wc.id);
   const origin = Autofill.originOf(details.requestingUrl || wc.getURL());
   if (!t || !origin || t.w.kind === 'tor') return Promise.resolve(false);
-  const key = `${origin} ${permission}`, answers = answersOf(s);
-  if (answers.has(key)) return Promise.resolve(answers.get(key));
+  const keys = answerKeys(origin, permission, details), answers = answersOf(s);
+  if (keys.every((k) => answers.has(k))) return Promise.all(keys.map((k) => answers.get(k))).then((all) => all.every(Boolean));
   const asking = dialog.showMessageBox(t.w.win, { type: 'question', message: `Allow ${Autofill.hostLabel(origin)} to ${SITE_ASK[permission](details)}?`,
     buttons: ['Allow', 'Don’t Allow'], defaultId: 1, cancelId: 1 }).then(({ response }) => response === 0, () => false)
-    .then((ok) => { answers.set(key, ok); return ok; });
-  answers.set(key, asking); // a second request while the prompt is up waits for the same answer
+    .then((ok) => { for (const k of keys) answers.set(k, ok); return ok; });
+  for (const k of keys) answers.set(k, asking); // a second request while the prompt is up waits for the same answer
   return asking;
+}
+// An address for another app (mailto:, tel:, zoommtg: ...), not one Bastion shows itself. One a page opens in a new window
+// asks first, like a link in the page does.
+const INSIDE = /^(https?|wss?|ftp|file|filesystem|about|data|blob|javascript|view-source|bastion|chrome[\w-]*|devtools):/i;
+const isOutside = (url) => /^[a-z][a-z\d+.-]*:/i.test(url) && !INSIDE.test(url);
+async function openOutside(tab, url) {
+  const wc = tab.view.webContents;
+  if (wc && await askSite(tab.w.ses, wc, 'openExternal', { externalURL: url })) shell.openExternal(url).catch(() => {}); // no app for it
 }
 const fullscreenWatched = new WeakSet();
 function watchFullscreen(s) {
@@ -74,11 +84,17 @@ function watchFullscreen(s) {
     askSite(s, wc, permission, details || {}).then(cb);
   });
   // What pages see when they check first (Notification.permission, navigator.permissions): only what's really granted.
-  s.setPermissionCheckHandler((wc, permission, origin) => {
+  s.setPermissionCheckHandler((wc, permission, origin, d) => {
     if (SITE_ALLOW.has(permission)) return true;
     if (!SITE_ASK[permission] || !wc) return false;
-    return answersOf(s).get(`${Autofill.originOf(origin) || origin} ${permission}`) === true;
+    const mediaTypes = ['audio', 'video'].includes(d?.mediaType) ? [d.mediaType] : null;
+    return answerKeys(Autofill.originOf(origin) || origin, permission, { mediaTypes }).every((k) => answersOf(s).get(k) === true);
   });
+  // Screen sharing, once allowed (display-capture above): macOS's own picker chooses the window or screen; before macOS 15, the main screen.
+  s.setDisplayMediaRequestHandler((_, cb) => {
+    const none = () => { try { cb({}); } catch {} }; // Electron throws as it refuses
+    desktopCapturer.getSources({ types: ['screen'] }).then(([video]) => (video ? cb({ video }) : none()), none);
+  }, { useSystemPicker: true });
   return s;
 }
 const shieldedSessions = new Set();
@@ -238,8 +254,9 @@ async function newTorIdentity(from) {
   const bounds = here.win.getBounds();
   for (const w of old) { // stop their pages first, so nothing can set cookies again after the wipe
     w.win.hide();
-    for (const t of w.tabs.values()) t.view.webContents.close();
-    w.tabs.clear();
+    const pages = [...w.tabs.values()].map((t) => t.view.webContents);
+    w.tabs.clear(); // first: a tab closing on its own would close its window
+    for (const wc of pages) wc.close();
   }
   stopTor();
   const s = sessionFor('tor');
@@ -278,6 +295,6 @@ async function showActiveModeMenu(w) {
 }
 
 Object.assign(module.exports, {
-  isPrivate, sessionFor, shieldExtras, closeNormalWindows, closeAllWindows, closeWindowsOf, endPrivate, privateFavicon,
+  isPrivate, isOutside, openOutside, sessionFor, shieldExtras, closeNormalWindows, closeAllWindows, closeWindowsOf, endPrivate, privateFavicon,
   torStatus, stopTor, openTorWindow, newTorIdentity, showModeMenu, showActiveModeMenu
 });

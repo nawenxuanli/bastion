@@ -17,6 +17,8 @@ const Autofill = require('./autofill');
 const Private = require('./private');
 const Player = require('./player');
 const Archives = require('./archives');
+const SignIn = require('./signin');
+const PageMenu = require('./pagemenu');
 
 // Open windows and their tabs, saved when the app quits and reopened at launch. null = a new-tab page (comes back fresh).
 // Saved on every tab change (debounced via sendState) and on quit, so a crash loses at most ~1s.
@@ -46,7 +48,7 @@ function snapshot(w) {
 // `lazy`: add it in the background and load only when first shown.
 // Sign-in, payment and connect-your-account popups (window.open with a size, or a blank one the page fills in) open as
 // real popup windows, so the page keeps its link to them (window.open's result, window.opener, postMessage) and the
-// sign-in can finish. Any other new window opens as a tab. A popup has no toolbar, so its title names the site it shows,
+// sign-in can finish. Any other new window opens as a tab, which keeps that link too. A popup has no toolbar, so its title names the site it shows,
 // and a fake sign-in page can't pass for the real one. It shares the tab's session (private and Tor stay private).
 // shortcut: popups get Guard's request blocking but not its in-page fingerprinting protection or permission prompts
 // (those look for a tab); give popups a tab-like record if a site needs either.
@@ -58,13 +60,27 @@ function watchPopup(win, tab) {
   pc.on('page-title-updated', (e) => { e.preventDefault(); label(); });
   pc.on('did-navigate', label);
   pc.on('did-navigate-in-page', label);
-  pc.setWindowOpenHandler(({ url, disposition }) => {
-    if (disposition === 'new-window' && POPUP_URL.test(url)) return { action: 'allow' };
-    const w = Win.live(tab.w) ? tab.w : Win.frontWindow();
-    if (w && /^https?:/.test(url)) createTab(w, url);
-    return { action: 'deny' };
-  });
+  pc.setWindowOpenHandler((d) => openFromPage(tab, pc, d));
+  pc.on('will-prevent-unload', (e) => { if (Commands.ask({ win }, ...LEAVE)) e.preventDefault(); });
   pc.on('did-create-window', (child) => watchPopup(child, tab));
+}
+// A page with unsaved changes asks before it goes; preventDefault() on will-prevent-unload lets it go.
+const LEAVE = ['Leave this page?', 'Changes you made may not be saved.', 'Leave'];
+// A link or script in `wc` (a tab, or a popup of it) opening another window: a popup, a new tab (in the background for
+// ⌘-click and middle-click), a Bastion window (⇧-click), or another app.
+const TAB_PREFS = { sandbox: true, contextIsolation: true, nodeIntegrationInSubFrames: true };
+function openFromPage(tab, wc, { url, disposition, features, postBody, referrer }) {
+  const deny = { action: 'deny' };
+  const w = Win.live(tab.w) ? tab.w : Win.frontWindow();
+  if (Private.isOutside(url)) { Private.openOutside(tab, url); return deny; }
+  const box = Archives.offlineYouTube(tab, url);
+  if (box) { createTab(w, box); return deny; }
+  // Not data: (a fake page with no site to name); file: only from a file already open.
+  if (!/^(https?:|blob:|about:blank|$)/i.test(url) && !(/^file:/i.test(url) && wc.getURL().startsWith('file:'))) return deny;
+  if (disposition === 'new-window' && features && POPUP_URL.test(url)) return { action: 'allow' }; // see watchPopup
+  if (disposition === 'new-window') { createTab(Win.createWindow(besides(w), true, w.kind), url, null, false, { postBody, referrer }); return deny; }
+  return { action: 'allow', outlivesOpener: true, overrideBrowserWindowOptions: { webPreferences: TAB_PREFS },
+    createWindow: (o) => w.tabs.get(createTab(w, url, null, false, { guest: o.webContents, opener: wc.id, background: disposition === 'background-tab', postBody, referrer })).view.webContents };
 }
 // Popups of a private or Tor session close with it, before its data is wiped.
 const closePopupsOf = (s) => { for (const b of BrowserWindow.getAllWindows()) if (b.webContents.session === s && ![...Win.windows].some((w) => w.win === b)) b.close(); };
@@ -97,23 +113,22 @@ function closeFind(w) {
   Overlays.hideView(w, w.findView);
   active(w)?.focus();
 }
-function createTab(w, url, restore, lazy) {
+// from: { guest: the page Chromium already made for window.open, opener: the tab it came from, background: don't switch
+// to it, postBody / referrer: what the link or form sends }.
+function createTab(w, url, restore, lazy, from = {}) {
   // nodeIntegrationInSubFrames only runs the session's preloads (autofill, cosmetic filtering) in iframes too; sandboxed, they get no Node.
-  const view = new WebContentsView({ webPreferences: { session: w.ses, sandbox: true, contextIsolation: true, nodeIntegrationInSubFrames: true } });
+  const view = new WebContentsView(from.guest ? { webContents: from.guest } : { webPreferences: { session: w.ses, ...TAB_PREFS } });
   const wc = view.webContents;
   if (w.kind === 'tor') {
     wc.setWebRTCIPHandlingPolicy('disable_non_proxied_udp'); // WebRTC must not reveal the real IP
     wc.on('did-finish-load', () => { if (Win.isNewTab(wc.getURL())) wc.executeJavaScript(`setTor(${JSON.stringify(Private.torStatus())})`).catch(() => {}); }); // status may have changed while it loaded
   }
-  const tab = { view, w, blocked: 0, log: [], favicon: '', lastActive: Date.now(), pinned: !!restore?.pinned, group: restore?.group };
+  const tab = { view, w, blocked: 0, log: [], favicon: '', lastActive: Date.now(), pinned: !!restore?.pinned, group: restore?.group, opener: from.opener };
   w.tabs.set(wc.id, tab);
 
   // Handlers use tab.w, not w: the tab can move to another window.
-  wc.setWindowOpenHandler(({ url, disposition }) => {
-    if (disposition === 'new-window' && POPUP_URL.test(url)) return { action: 'allow' }; // a sign-in popup: see watchPopup
-    createTab(tab.w, Archives.offlineYouTube(tab, url) || url);
-    return { action: 'deny' };
-  });
+  wc.setWindowOpenHandler((d) => openFromPage(tab, wc, d));
+  wc.on('will-prevent-unload', (e) => { if (Commands.ask(tab.w, ...LEAVE)) e.preventDefault(); });
   wc.on('did-create-window', (win) => watchPopup(win, tab));
   wc.on('found-in-page', (_, r) => { if (tab.w.activeId === wc.id) tab.w.findView.webContents.send('edit', { matches: r.matches, active: r.activeMatchOrdinal }); });
   wc.on('did-navigate', () => { tab.crashed = false; if (tab.w.activeId === wc.id) closeFind(tab.w); });
@@ -152,7 +167,7 @@ function createTab(w, url, restore, lazy) {
     wc.focus();
   });
   wc.on('context-menu', (_, p) => {
-    if (!Win.isNewTab(wc.getURL())) return;
+    if (!Win.isNewTab(wc.getURL())) return PageMenu.showPageMenu(tab, p);
     if (p.linkURL) Overlays.bookmarkMenu(tab.w, p.linkURL);
     else if (tab.w.kind === 'normal' && !p.isEditable) Wallpaper.showWallpaperMenu(tab.w);
   });
@@ -191,8 +206,11 @@ function createTab(w, url, restore, lazy) {
   wc.on('did-navigate', (_, url) => { if (tab.reading) Reading.leaveReader(tab); tab.readable = false; tab.blocked = 0; tab.log = []; tab.pdf = false; tab.frames = null; tab.cardParts = null; tab.favicon = S.favicons[Guard.hostOf(url)] || ''; if (!Private.isPrivate(tab.w)) Data.recordVisit(url, ''); Commands.sendState(tab.w); });
   // Passwords: a page leaving after a password was typed may have signed in from script (see pwLeaving).
   const wcId = wc.id;
-  wc.on('did-start-navigation', (d) => { if (d.isMainFrame && !d.isSameDocument) Autofill.pwLeaving(tab, wcId); });
-  wc.once('destroyed', () => Autofill.pwForget(wcId));
+  wc.on('did-start-navigation', (d) => { if (d.isMainFrame && !d.isSameDocument) { Autofill.pwLeaving(tab, wcId); SignIn.answerSignIn(tab, null); } });
+  wc.once('destroyed', () => {
+    Autofill.pwForget(wcId);
+    if (Win.tabOf(wcId) === tab) dropTab(tab, wcId, tab.opener); // the page closed itself (window.close): back to the one that opened it
+  });
   wc.on('did-navigate-in-page', (_, url, isMainFrame) => { if (isMainFrame && !Private.isPrivate(tab.w)) Data.recordVisit(url, wc.getTitle()); });
   wc.on('page-title-updated', (_, title) => {
     if (!Private.isPrivate(tab.w) && S.history[0]?.url === wc.getURL() && S.history[0].title !== title) { S.history[0].title = title; Data.saveHistorySoon(); }
@@ -209,6 +227,7 @@ function createTab(w, url, restore, lazy) {
   }).catch(() => {}));
 
   w.win.contentView.addChildView(view);
+  if (from.background) view.setVisible(false); // before it loads, so it never covers the page
   if (lazy) {
     tab.later = restore;
     tab.favicon = S.favicons[Guard.hostOf(restore.entries[restore.index]?.url || '')] || '';
@@ -217,7 +236,17 @@ function createTab(w, url, restore, lazy) {
     return wc.id;
   }
   if (restore) restoreInto(wc, restore);
-  else if (url) wc.loadURL(url); else wc.loadFile(Win.NEWTAB, { query: Data.newTabQuery(w) });
+  else if (from.guest) {} // Chromium loads it
+  else if (url) wc.loadURL(url, {
+    ...(from.referrer?.url && { httpReferrer: from.referrer }),
+    ...(from.postBody && { postData: from.postBody.data, extraHeaders: `Content-Type: ${from.postBody.contentType}${from.postBody.boundary ? `; boundary=${from.postBody.boundary}` : ''}` }),
+  });
+  else wc.loadFile(Win.NEWTAB, { query: Data.newTabQuery(w) });
+  if (from.background && w.tabs.has(w.activeId)) {
+    view.setBounds(w.tabs.get(w.activeId).view.getBounds());
+    Commands.sendState(w);
+    return wc.id;
+  }
   activate(wc.id);
   return wc.id;
 }
@@ -283,12 +312,13 @@ function unloadTab(id, manual) {
   if (!s.entries.length) return;
   const pos = [...w.tabs.keys()].indexOf(id);
   const title = wc.getTitle();
+  const muted = wc.isAudioMuted();
   w.win.contentView.removeChildView(t.view);
-  wc.close(); // ends its renderer process if no other tab shares it
   w.tabs.delete(id);
+  wc.close(); // ends its renderer process if no other tab shares it
   const fresh = w.tabs.get(createTab(w, null, { ...s, pinned: t.pinned, group: t.group }, true));
   fresh.favicon = t.favicon || fresh.favicon;
-  fresh.view.webContents.setAudioMuted(wc.isAudioMuted()); // stays muted after it reloads
+  fresh.view.webContents.setAudioMuted(muted); // stays muted after it reloads
   if (title && s.entries[s.index]) s.entries[s.index].title = title; // show the latest title
   moveNewestTabTo(w, pos);
   Commands.sendState(w);
@@ -314,28 +344,39 @@ function activate(id) {
   for (const [tid, x] of w.tabs) x.view.setVisible(tid === id);
   layout(w);
   Reading.showReader(w);
+  SignIn.showSignIn(w);
   Commands.sendState(w);
 }
 
-function closeTab(id) {
+function closeTab(id, back) {
   const tab = Win.tabOf(id);
   if (!tab) return;
   const { w } = tab;
-  const ids = [...w.tabs.keys()];
-  const idx = ids.indexOf(id);
   const s = navState(tab);
   if (s.entries.length && !Win.isNewTab(s.entries[s.index]?.url || '')) {
     const list = Private.isPrivate(w) ? w.closed : S.closedTabs; // a private window keeps its own, in memory only
-    list.push({ ...s, pos: idx, pinned: !!tab.pinned });
+    list.push({ ...s, pos: [...w.tabs.keys()].indexOf(id), pinned: !!tab.pinned, group: tab.group });
     if (list.length > 25) list.shift();
     if (!Private.isPrivate(w)) Data.saveClosedTabs();
   }
-  w.win.contentView.removeChildView(tab.view);
-  tab.view.webContents.close();
+  const wc = tab.view.webContents;
+  dropTab(tab, id, back);
+  wc.close();
+}
+// Take a tab out of its window; `back`: the tab to show next, if it's still there (else the one beside it).
+function dropTab(tab, id, back) {
+  const { w } = tab;
+  const ids = [...w.tabs.keys()];
+  const idx = ids.indexOf(id);
   w.tabs.delete(id);
+  if (!Win.live(w)) return;
+  w.win.contentView.removeChildView(tab.view);
+  if (w.htmlFull === id) endHtmlFull(w); // closed during a fullscreen video
+  if (S.toastOffer?.tab === tab) { clearTimeout(S.toastTimer); Overlays.hideView(S.toastOffer.w, S.toastOffer.w.toastView); S.toastOffer = null; } // its Reload has nothing to reload
+  SignIn.answerSignIn(tab, null);
   sortPinned(w); // drops its group if it was the last tab in it
   if (!w.tabs.size) return w.win.close();
-  if (id === w.activeId) activate(ids[idx + 1] ?? ids[idx - 1]);
+  if (id === w.activeId) activate(w.tabs.has(back) ? back : ids[idx + 1] ?? ids[idx - 1]);
   else Commands.sendState(w);
 }
 
@@ -393,9 +434,9 @@ const active = (w) => w?.tabs.get(w.activeId)?.view.webContents;
 
 function toUrl(input) {
   const s = input.trim();
-  if (/^[a-z][\w+.-]*:\/\//i.test(s) || /^(about|data|mailto):/i.test(s)) return s;
-  if (/^(localhost|\d{1,3}(\.\d{1,3}){3}|\[[\da-f:.]+\])(:\d+)?(\/|$)/i.test(s)) return 'http://' + s; // a router or dev server, not a search
-  if (!/\s/.test(s) && /^[^/@]+\.[a-z]{2,}(:\d+)?(\/.*)?$/i.test(s)) return 'https://' + s; // an email address (an @ before the host) is a search
+  if (/^[a-z][\w+.-]*:\/\//i.test(s) || /^(about|data|mailto|view-source):/i.test(s)) return s;
+  if (/^(localhost|\d{1,3}(\.\d{1,3}){3}|\[[\da-f:.]+\])(:\d+)?([/?#]|$)/i.test(s)) return 'http://' + s; // a router or dev server, not a search
+  if (!/\s/.test(s) && /^[^/?#@]+\.(\p{L}{2,}|xn--[a-z\d-]+)(:\d+)?([/?#].*)?$/iu.test(s)) return 'https://' + s; // an email address (an @ before the host) is a search
   return Win.SEARCH + encodeURIComponent(s);
 }
 

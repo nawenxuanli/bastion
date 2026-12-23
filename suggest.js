@@ -2,7 +2,7 @@
 const bare = (url) => url.replace(/^https?:\/\/(www\.)?/, '');
 
 function rankSuggestions(query, bookmarks, history, limit = 6) {
-  const q = query.trim().toLowerCase();
+  const q = bare(query.trim().toLowerCase()).replace(/^www\./, ''); // compared with addresses cut the same way
   if (!q) return [];
   const byUrl = new Map(); // url -> { url, title, bookmarked, visits, last }
   for (const b of bookmarks) byUrl.set(b.url, { url: b.url, title: b.title, bookmarked: true, visits: 0, last: b.added || 0 });

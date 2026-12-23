@@ -1,6 +1,6 @@
 // UI <-> main: the state each window's UI is sent, and the commands the UI may send back.
 const B = require('./bookmarks');
-const { ipcMain, Menu, dialog } = require('electron');
+const { ipcMain, Menu, dialog, shell } = require('electron');
 const Boot = require('./boot');
 const S = require('./state');
 const Files = require('./files');
@@ -19,6 +19,7 @@ const Private = require('./private');
 const Profiles = require('./profiles');
 const Settings = require('./settings');
 const Import = require('./import');
+const SignIn = require('./signin');
 
 // No window: every window (for app-wide changes like bookmarks or the bar).
 function sendState(w) {
@@ -80,7 +81,13 @@ const ask = (w, message, detail, ok) =>
 
 // Every command gets the window it came from as `w`.
 const commands = {
-  go: (input, w) => { Overlays.hideOverlays(w); Tabs.active(w)?.loadURL(Tabs.toUrl(input)); },
+  go: (input, w) => {
+    Overlays.hideOverlays(w);
+    const url = Tabs.toUrl(input);
+    if (Private.isOutside(url)) return void shell.openExternal(url).catch(() => Toast.showToast(w, 'No app opens that address')); // you typed it: no site to ask about
+    Tabs.active(w)?.loadURL(url);
+  },
+  signIn: (login, w) => SignIn.answerSignIn(w.tabs.get(w.activeId), login),
   suggest: (arg, w) => { if (!arg && w.suggestView.webContents.isFocused()) return; Overlays.showSuggestions(w, arg); },
   suggestSelect: (i, w) => w.suggestView.webContents.send('suggestions', { items: w.suggestions, selected: i }),
   back: (_, w) => Tabs.active(w)?.navigationHistory.goBack(),
@@ -114,7 +121,8 @@ const commands = {
     const [t] = list.splice(picked ? i : list.length - 1, 1);
     if (!t) return;
     if (list === S.closedTabs) Data.saveClosedTabs();
-    const id = Tabs.createTab(w, null, { entries: t.entries, index: t.index, pinned: t.pinned });
+    if (list === S.closedTabs && Private.isPrivate(w)) w = Win.frontWindow(); // a normal tab opens in a normal window
+    const id = Tabs.createTab(w, null, { entries: t.entries, index: t.index, pinned: t.pinned, group: t.group });
     Tabs.moveNewestTabTo(w, t.pos);
     Tabs.sortPinned(w);
     Tabs.activate(id);
@@ -336,9 +344,9 @@ const commands = {
     }, () => commands.removeBookmark(url, Win.live(w) ? w : Win.focusedW()));
   },
   toastAction: () => Toast.runPending(),
-  removeHistory: (time, w) => {
-    const h = S.history.find((x) => x.time === time);
-    if (h) Data.deleteHistory(w, (x) => x.time === time, `Deleted “${h.title || Guard.hostOf(h.url)}” from history`);
+  removeHistory: ({ time, url } = {}, w) => {
+    const h = S.history.find((x) => x.time === time && x.url === url);
+    if (h) Data.deleteHistory(w, (x) => x.time === time && x.url === url, `Deleted “${h.title || Guard.hostOf(h.url)}” from history`);
   },
   clearHistory: (_, w) => {
     if (!(S.history.length || S.closedTabs.length || S.closedWindows.length) || !ask(w, 'Clear all browsing history?', 'You can undo this for a few seconds.', 'Clear History')) return;
@@ -364,10 +372,11 @@ const commands = {
     S.history = [];
     Data.saveHistory();
     Data.applyBookmarks({ folders: [], bookmarks: [] });
+    const putIconsBack = Data.dropIcons();
     Data.sendLists();
     Toast.offerUndo(w, 'Cleared history and bookmarks', () => {
-      const times = new Set(old.history.map((h) => h.time));
-      S.history = [...S.history.filter((h) => !times.has(h.time)), ...old.history].sort((a, b) => b.time - a.time);
+      putIconsBack();
+      S.history = [...S.history, ...old.history].sort((a, b) => b.time - a.time);
       Data.saveHistory();
       const ids = new Set(old.folders.map((f) => f.id));
       const urls = new Set(old.bookmarks.map((b) => b.url));
@@ -468,7 +477,7 @@ function reloadKeepingPanel(w) {
 }
 // Only a window's own UI and overlays may send commands, and they act on that window.
 ipcMain.on('cmd', (e, name, arg) => {
-  const w = [...Win.windows].find((x) => Win.live(x) && [x.win.webContents, x.suggestView?.webContents, x.editView?.webContents, x.dlView?.webContents, x.findView?.webContents, x.toastView?.webContents, x.tabSearchView?.webContents].includes(e.sender));
+  const w = [...Win.windows].find((x) => Win.live(x) && [x.win.webContents, x.suggestView?.webContents, x.editView?.webContents, x.dlView?.webContents, x.findView?.webContents, x.toastView?.webContents, x.tabSearchView?.webContents, x.loginView?.webContents].includes(e.sender));
   if (w) commands[name]?.(arg, w);
   else if (S.settingsWin && !S.settingsWin.isDestroyed() && e.sender === S.settingsWin.webContents) Settings.settingsCommands[name]?.(arg); // it can only change settings
 });

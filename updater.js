@@ -11,6 +11,7 @@ const Win = require('./windows');
 const Tabs = require('./tabs');
 const Overlays = require('./overlays');
 const Toast = require('./toast');
+const Downloads = require('./downloads');
 
 // New versions are published as GitHub releases of the repository named in package.json ("repository"). Bastion asks
 // GitHub's API for the latest release: when you choose Check for Updates, and (unless turned off) at launch and daily,
@@ -68,6 +69,7 @@ async function installUpdate(release, version) {
   let others = [];
   try { others = execFileSync('pgrep', ['-f', `^${bundle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/Contents/MacOS/Bastion( |$)`], { encoding: 'utf8' }).split('\n').filter((p) => p && Number(p) !== process.pid); } catch {} // pgrep exits 1 when none match
   if (others.length) return dialog.showMessageBox({ type: 'info', message: "Quit Bastion's other profiles first.", detail: 'Bastion is open in another profile. Close its windows, then choose Check for Updates… again.' });
+  if (!Downloads.okToQuit()) return; // before the script below, which waits for Bastion to quit
   let work = null;
   try {
     if (w) Toast.showToast(w, `Downloading Bastion ${version}…`, null, 10 * 60_000);
