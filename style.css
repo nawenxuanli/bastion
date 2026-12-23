@@ -59,6 +59,12 @@ h1 span { color: var(--orange); }
 .card h3 { margin: 0 0 8px; font-size: 20px; }
 .card p { margin: 0; color: var(--muted); }
 
+.install { max-width: 720px; margin: 0 auto; padding: 120px 24px 0; }
+.install h2 { font-size: 36px; line-height: 1.15; letter-spacing: -0.02em; margin: 0 0 20px; }
+.install ol { margin: 0; padding-left: 24px; color: var(--muted); font-size: 18px; }
+.install li { padding-left: 8px; margin-bottom: 14px; }
+.install strong { color: var(--text); font-weight: 600; }
+
 .cta { text-align: center; padding: 140px 24px 120px; }
 .cta h2 { font-size: clamp(32px, 5vw, 52px); letter-spacing: -0.02em; margin: 0 0 32px; }
 
@@ -70,11 +76,11 @@ footer p { margin: 0; }
   .nav nav a:not(.btn) { display: none; }
   .hero { padding-top: 32px; }
   .lead { font-size: 18px; }
-  .features, .grid { padding-top: 80px; }
+  .features, .grid, .install { padding-top: 80px; }
   .features { gap: 72px; }
   .feature { grid-template-columns: 1fr; gap: 24px; }
   .feature:nth-child(even) .text { order: 0; }
-  .feature h2 { font-size: 28px; }
+  .feature h2, .install h2 { font-size: 28px; }
   .grid { grid-template-columns: 1fr; }
   .cta { padding: 96px 24px 80px; }
 }
