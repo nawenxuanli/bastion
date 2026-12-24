@@ -533,15 +533,16 @@ function renderLists() {
 
   const hq = $('h-search').value.trim().toLowerCase();
   const rows = [];
-  let day = '';
+  let day = '', shown = 0;
   for (const e of lists.history) {
     if (!matches(e, hq)) continue;
+    if (++shown > 1000) { rows.push(emptyEl(hq ? 'Type more to narrow it down' : 'Search to find older visits')); break; }
     const d = new Date(e.time);
     const label = d.toDateString() === new Date().toDateString() ? 'Today' : d.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
     if (label !== day) { day = label; rows.push(Object.assign(document.createElement('li'), { className: 'day', textContent: label })); }
     const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const li = itemEl(e, `${time} · ${hostOf(e.url)}`, () => cmd('removeHistory', { time: e.time, url: e.url }));
-    li.dataset.key = e.time;
+    li.dataset.key = `${e.time} ${e.url}`; // imported visits can share a time
     li.oncontextmenu = (ev) => { ev.preventDefault(); cmd('historyMenu', { time: e.time, url: e.url }); };
     rows.push(li);
   }

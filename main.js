@@ -67,14 +67,21 @@ app.whenReady().then(async () => {
   if (firstRun) { Files.saveStore(); Settings.showSettings('welcome'); } // saved now, so it shows once even if Bastion doesn't quit cleanly
 });
 
+// The last normal window, if it closed and none opened since, comes back from the session: don't list it as closed as well.
+function dropLastClosed() {
+  if (!S.closedWindows.includes(S.lastClosed)) return;
+  S.closedWindows = S.closedWindows.filter((x) => x !== S.lastClosed);
+  Data.saveClosedWindows();
+}
 // Save all windows before they start closing, so quitting brings every window back.
 app.on('before-quit', (e) => {
   if (!Downloads.okToQuit()) {
     e.preventDefault();
-    if (!Win.windows.size) Win.createWindow(Files.readJson('session.json').windows?.[0]); // the last window had closed: bring it back
+    if (!Win.windows.size) { dropLastClosed(); Win.createWindow(Files.readJson('session.json').windows?.[0]); } // the last window had closed: bring it back
     return;
   }
+  dropLastClosed();
   Tabs.saveSession(); S.quitting = true; Files.saveStore(); Data.saveHistory(); for (const d of S.downloads) d.item?.cancel();
 }); // a cancelled download's partial file is deleted
-app.on('window-all-closed', () => app.quit());
+app.on('window-all-closed', () => Guard.forgotten().then(() => app.quit()));
 app.on('will-quit', Private.stopTor);

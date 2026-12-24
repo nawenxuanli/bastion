@@ -220,7 +220,7 @@ const commands = {
   downloadAddresses: (text, w) => { Overlays.hideView(w, w.dlView); Downloads.downloadAddresses(w, String(text || '')); },
   closeDownloadPanel: (_, w) => Overlays.hideView(w, w.dlView),
   findInPage: ({ text, forward, next }, w) => {
-    const wc = Tabs.active(w);
+    const wc = Reading.shownPage(w);
     if (!wc) return;
     w.lastFind = String(text || '');
     if (!w.lastFind) { wc.stopFindInPage('clearSelection'); return; }

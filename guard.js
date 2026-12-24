@@ -21,8 +21,13 @@ const SHIELD_DEFAULTS = { ads: 'aggressive', https: true, scripts: false, fp: tr
 const privateSites = new Map(); // a private or Tor window's per-site changes: forgotten with those windows, like privateAllow
 const siteOf = (u) => { try { const h = new URL(u).hostname; return getDomain(h) || h; } catch { return ''; } };
 const shieldsFor = (u, w) => ({ ...SHIELD_DEFAULTS, ...S.store.shieldDefaults, ...S.store.sites[hostOf(u)], ...(w && Private.isPrivate(w) ? privateSites.get(hostOf(u)) : null) });
-// The page a request belongs to: the request itself for a top-level navigation, else what the tab shows.
-const pageOf = (d, tab) => (d.resourceType === 'mainFrame' ? d.url : tab?.view.webContents.getURL() || '');
+// The page a request belongs to: the request itself for a top-level navigation, else what the tab or popup shows
+// (for a blank popup that a page fills in, that page).
+const pageOf = (d, tab) => {
+  if (d.resourceType === 'mainFrame') return d.url;
+  const url = tab?.view.webContents.getURL() || '';
+  return tab?.popupOf && !/^https?:/.test(url) ? tab.popupOf.view.webContents?.getURL() || '' : url;
+};
 // Tracking parameters removed from links you open (ones used on every site).
 const TRACKING_PARAMS = new Set(`__hsfp __hssc __hstc __s _bhlid _branch_match_id _branch_referrer _gl _hsenc _openstat at_recipient_id
   at_recipient_list bbeml bsft_clkid bsft_uid dclid et_rid fb_action_ids fb_comment_id fbclid gclid guce_referrer guce_referrer_sig hsCtaTracking
@@ -61,7 +66,7 @@ const stripCookies = (set, url, page) => set.cookies === 'all' || (set.cookies =
 function onBeforeSendHeaders(d, cb) {
   // Bastion Player's embedded YouTube player: YouTube refuses to play (error 153) without a web address as the referrer,
   // which a bastion:// page doesn't send. The player names Bastion's own homepage, as a site embedding it would.
-  const tab = Win.tabOf(d.webContentsId);
+  const tab = Win.pageTab(d.webContentsId);
   if (tab?.view.webContents.getURL().startsWith('bastion://player/')) { // Bastion Player: no cookies to anyone, ever
     const headers = Object.fromEntries(Object.entries(d.requestHeaders).filter(([k]) => !isCookie(k)));
     // YouTube's players refuse to play (error 153) without a web address as referrer, which a bastion:// page doesn't send:
@@ -87,9 +92,16 @@ function trimReferrer(ref, url) {
 }
 // "Forget me when I close this site" (forget: true): once no tab in that window's session shows the site any more,
 // its cookies and storage are deleted, so it doesn't remember you next time.
-async function forgetSite(tab, url, origins) {
+const forgetting = new Set(); // deletions under way, and closing pages that may start one: Bastion waits for them before it quits
+function beforeQuit(work) {
+  const p = work.catch(() => {}).finally(() => forgetting.delete(p));
+  forgetting.add(p);
+}
+const forgetSite = (...args) => beforeQuit(forgetNow(...args));
+async function forgotten() { while (forgetting.size) await Promise.all(forgetting); }
+async function forgetNow(tab, url, origins) {
   const w = tab.w, site = siteOf(url);
-  if (!site || !Win.live(w) || shieldsDown(url, w) || !shieldsFor(url, w).forget) return;
+  if (!site || S.quitting || shieldsDown(url, w) || !shieldsFor(url, w).forget) return;
   const siteIn = (t) => t.site ?? (t.later ? siteOf(t.later.entries[t.later.index]?.url || '') : ''); // a restored tab not loaded yet counts
   if ([...Win.windows].some((x) => x.ses === w.ses && [...x.tabs.values()].some((t) => t !== tab && siteIn(t) === site))) return;
   const ofSite = (d) => { d = d.replace(/^\./, ''); return d === site || d.endsWith('.' + site); };
@@ -98,6 +110,7 @@ async function forgetSite(tab, url, origins) {
     ...cookies.map((c) => w.ses.cookies.remove(`${c.secure ? 'https' : 'http'}://${c.domain.replace(/^\./, '')}${c.path || '/'}`, c.name).catch(() => {})),
     ...[...origins].map((origin) => w.ses.clearStorageData({ origin, storages: ['filesystem', 'indexdb', 'localstorage', 'shadercache', 'websql', 'serviceworkers', 'cachestorage'] }).catch(() => {})),
   ]);
+  await w.ses.cookies.flushStore();
 }
 // Web workers get no preload, so the fingerprinting protection reaches them through the tab's debugger instead: every
 // worker (of the page or its frames) starts paused, gets the same protection as the page (ui/shields.js), then runs.
@@ -123,7 +136,7 @@ const NOISE_KEY = require('crypto').randomBytes(16).toString('hex');
 const noiseSeed = (site) => require('crypto').createHash('sha256').update(NOISE_KEY + site).digest().readUInt32LE(0) || 1;
 // From ui/shields.js, before any script runs in a frame: what to protect there.
 ipcMain.on('shields-frame', (e, href) => {
-  const tab = Win.tabOf(e.sender.id);
+  const tab = Win.pageTab(e.sender.id);
   const top = e.senderFrame?.parent ? e.sender.getURL() : href;
   if (!S.shields || !tab || !/^https?:/.test(top) || shieldsDown(top, tab.w)) return (e.returnValue = null);
   const set = shieldsFor(top, tab.w);
@@ -180,7 +193,7 @@ async function setupShields() {
   };
   const onBeforeRequest = blocker.onBeforeRequest;
   blocker.onBeforeRequest = (details, cb) => {
-    const tab = Win.tabOf(details.webContentsId);
+    const tab = Win.pageTab(details.webContentsId);
     const page = pageOf(details, tab);
     if (tab && shieldsDown(page, tab.w)) return cb({});
     const set = shieldsFor(page, tab?.w);
@@ -197,7 +210,7 @@ async function setupShields() {
   // After the engine's own changes (its CSP rules): strip cookies, and forbid every script when scripts are blocked.
   const onHeadersReceived = blocker.onHeadersReceived;
   blocker.onHeadersReceived = (details, cb) => onHeadersReceived(details, (res) => {
-    const tab = Win.tabOf(details.webContentsId);
+    const tab = Win.pageTab(details.webContentsId);
     const page = pageOf(details, tab);
     if (!tab || shieldsDown(page, tab.w)) return cb(res);
     const set = shieldsFor(page, tab.w);
@@ -214,7 +227,7 @@ async function setupShields() {
   const onInjectCosmetic = blocker.onInjectCosmeticFilters;
   blocker.onInjectCosmeticFilters = (event, url, msg) => {
     const wc = event.sender;
-    if (shieldsDown(wc.getURL(), Win.tabOf(wc.id)?.w) || shieldsFor(wc.getURL(), Win.tabOf(wc.id)?.w).ads === 'allow') return;
+    if (shieldsDown(wc.getURL(), Win.pageTab(wc.id)?.w) || shieldsFor(wc.getURL(), Win.pageTab(wc.id)?.w).ads === 'allow') return;
     // Only the CSS from here: scriptlets already ran at document start in every frame (scriptletsFor, ui/shields.js).
     // This async path is too late for them, and a second copy patching the player mid-load breaks playback.
     const sender = { insertCSS: (css, opts) => wc.insertCSS(css, opts), executeJavaScript: () => {} };
@@ -228,5 +241,5 @@ async function setupShields() {
 
 Object.assign(module.exports, {
   hostOf, privateAllow, shieldsDown, SHIELD_DEFAULTS, privateSites, siteOf, shieldsFor, httpOnly, onBeforeSendHeaders,
-  forgetSite, guardWorkers, setupShields
+  forgetSite, beforeQuit, forgotten, guardWorkers, setupShields
 });

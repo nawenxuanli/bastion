@@ -85,12 +85,12 @@ function iconsFor(entries) {
 }
 
 function sendLists() {
-  const recent = S.history.slice(0, 1000);
+  const recent = S.history.slice(0, 1000); // icons for these only: older visits show a letter
   const logins = S.passwords.map(({ id, origin, username }) => ({ id, origin, username })); // never the passwords themselves
   // Labels only: card numbers and full addresses stay in the main process.
   const addressRows = Autofill.usable(S.addresses).map((a) => ({ id: a.id, title: Autofill.addressLabel(a), sub: [a.data.zip, a.data.country].filter(Boolean).join(' · ') || 'Address' }));
   const cardRows = Autofill.usable(S.cards).map((c) => ({ id: c.id, title: Autofill.cardLabel(c), sub: c.data.name || 'Card' }));
-  const lists = { bookmarks: S.bookmarks, folders: S.folders, tree: B.folderTree(S.folders), history: recent, passwords: logins, addresses: addressRows, cards: cardRows, favicons: iconsFor([...S.bookmarks, ...recent, ...logins.map((p) => ({ url: p.origin }))]) };
+  const lists = { bookmarks: S.bookmarks, folders: S.folders, tree: B.folderTree(S.folders), history: S.history, passwords: logins, addresses: addressRows, cards: cardRows, favicons: iconsFor([...S.bookmarks, ...recent, ...logins.map((p) => ({ url: p.origin }))]) };
   for (const w of Win.windows) if (Win.live(w)) w.win.webContents.send('lists', lists);
 }
 
@@ -105,7 +105,7 @@ const newTabQuery = (w) => ({
 // Delete the history entries `drop` matches, with Undo putting them back in time order.
 function deleteHistory(w, drop, text) {
   const removed = S.history.filter(drop);
-  if (!removed.length) return;
+  if (!removed.length) return void dropIcons(); // closed tabs or windows were cleared: their icons go too
   S.history = S.history.filter((h) => !drop(h));
   saveHistory();
   const putIconsBack = dropIcons();

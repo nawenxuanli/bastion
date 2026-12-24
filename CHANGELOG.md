@@ -1,5 +1,22 @@
 # Bastion release notes
 
+## Unreleased
+
+**Fixed**
+
+- Sign-in popups get all of Guard: fingerprinting protection, cookie and referrer trimming, and social embed blocking. Turning Guard off for a site counts in its popups too.
+- Sites can ask for the camera, microphone or location in a popup, instead of being refused without a question.
+- A popup for a site without HTTPS loads over HTTP, like a tab does, and one that can't load says why.
+- "Forget me when I close this site" also works when you close the whole window, or the last tab.
+- Closing the last normal window while a private window or Settings is open no longer loses its tabs once you open another window: it's in Reopen Closed Window.
+- The History panel's search finds all 5,000 visits Bastion keeps, not only the latest 1,000, and ↓ no longer gets stuck on imported visits with the same time.
+- Find in Page searches the article you see in Reading Mode, not the page behind it.
+- The questions about your camera, microphone and location read properly ("Allow example.com to use your location?").
+- New Tor Identity stops and forgets Tor downloads.
+- Clearing history forgets site icons even when only closed tabs or windows were left to clear.
+- A popup with unsaved changes no longer stops Bastion halfway through quitting.
+- The menu bar shows the right YouTube and update-check setting after you change it from a toolbar menu.
+
 ## 0.9.3 (beta)
 
 **New**

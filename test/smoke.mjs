@@ -58,6 +58,14 @@ try {
   const badge = await waitFor(async () => Number(await ui?.ev("document.getElementById('badge').textContent")) || 0, 10_000);
   check('Guard blocks the tracker', badge >= 1, `badge ${badge}`);
 
+  // A plain canvas reads back as two values (0 and 255) unless Guard's fingerprinting protection changed some.
+  await page?.send('Runtime.evaluate', { expression: `window.open('${site}/popup', 'p', 'width=400,height=300')`, userGesture: true });
+  const popup = await attach((u) => u === `${site}/popup`);
+  const values = await waitFor(() => popup?.ev("(() => { const c = document.createElement('canvas'); c.width = c.height = 20; const x = c.getContext('2d'); x.fillRect(0, 0, 20, 20); return new Set(x.getImageData(0, 0, 20, 20).data).size; })()"), 10_000);
+  check('Guard protects sign-in popups', values > 2, `${values} values`);
+  await popup?.ev('window.close()');
+  popup?.close();
+
   await page.ev("document.getElementById('dl').click()");
   const got = await waitFor(() => fs.existsSync(path.join(dl, 'smoke.bin')) && fs.statSync(path.join(dl, 'smoke.bin')).size === file.length, 15_000);
   check('download arrives intact', got && fs.readFileSync(path.join(dl, 'smoke.bin')).equals(file));

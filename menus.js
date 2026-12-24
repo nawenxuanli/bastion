@@ -207,7 +207,7 @@ function appItems(withServices) {
       : { label: 'Make Bastion Your Default Browser…', click: () => { app.setAsDefaultProtocolClient('http'); app.setAsDefaultProtocolClient('https'); } },
     ...(Updater.UPDATE_REPO ? [
       { label: 'Check for Updates…', click: () => Updater.checkForUpdates(true) },
-      { label: 'Check for Updates Automatically', type: 'checkbox', checked: S.store.updateChecks, click: (item) => { S.store.updateChecks = item.checked; Files.saveStore(); } },
+      { label: 'Check for Updates Automatically', type: 'checkbox', checked: S.store.updateChecks, click: (item) => { S.store.updateChecks = item.checked; Files.saveStore(); buildMenu(); } },
     ] : []),
     { type: 'separator' },
     ...(withServices ? [{ role: 'services' }, { type: 'separator' }] : []),
@@ -282,7 +282,7 @@ function viewItems(getW) {
     { label: 'Reading Mode', accelerator: 'CmdOrCtrl+Shift+R', click: run('reader') },
     { label: 'YouTube Videos', submenu: [ // store.ytPlayer: true = Bastion Player, 'ask' = ask each time, false = YouTube
       ...[['Open in Bastion Player', true], ['Ask Each Time', 'ask'], ['Open on YouTube', false]].map(([label, v]) => (
-        { label, type: 'radio', checked: S.store.ytPlayer === v, click: () => { S.store.ytPlayer = v; Files.saveStore(); } })),
+        { label, type: 'radio', checked: S.store.ytPlayer === v, click: () => { S.store.ytPlayer = v; Files.saveStore(); buildMenu(); } })),
     ] },
     { label: 'Vertical Tabs', type: 'checkbox', checked: S.store.verticalTabs, click: () => Commands.commands.toggleVerticalTabs() },
     { type: 'separator' },
