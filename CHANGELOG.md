@@ -1,6 +1,6 @@
 # Bastion release notes
 
-## Unreleased
+## 0.9.4 (beta)
 
 **Fixed**
 
