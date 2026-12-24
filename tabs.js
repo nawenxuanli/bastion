@@ -50,18 +50,48 @@ function snapshot(w) {
 // real popup windows, so the page keeps its link to them (window.open's result, window.opener, postMessage) and the
 // sign-in can finish. Any other new window opens as a tab, which keeps that link too. A popup has no toolbar, so its title names the site it shows,
 // and a fake sign-in page can't pass for the real one. It shares the tab's session (private and Tor stay private).
-// shortcut: popups get Guard's request blocking but not its in-page fingerprinting protection or permission prompts
-// (those look for a tab); give popups a tab-like record if a site needs either.
+// Guard and permission prompts work in it as in a tab (Win.popups).
 const POPUP_URL = /^(https?:|about:blank$)/;
+// Failed loads, in a tab or a popup: an error page that says why, and http again for a page Guard couldn't open over https.
+function watchLoads(tab) {
+  const wc = tab.view.webContents;
+  // A page that can't load shows Chromium's empty error page; fill it in. Its address stays the one that failed, so Reload retries.
+  wc.on('did-fail-load', (_, code, desc, url, isMainFrame) => {
+    if (!isMainFrame || code === -3 || url === tab.fellBack || url === tab.upgraded?.to) return; // -3: stopped or replaced; the others: Guard retries over http
+    wc.executeJavaScript(`(${renderError})(${JSON.stringify(errorText(code, desc, url, tab.w.kind === 'tor'))})`).catch(() => {});
+  });
+  // An address Guard upgraded to https that fails to load (no https there, or a bad certificate) loads over http instead.
+  wc.on('did-fail-load', (_, code, _desc, url, isMainFrame) => {
+    const up = tab.upgraded;
+    if (!isMainFrame || code === -3 || !up || url !== up.to) return; // -3: stopped, or replaced by another navigation
+    tab.upgraded = null;
+    tab.fellBack = up.to;
+    Guard.httpOnly.add(Guard.hostOf(up.from));
+    wc.loadURL(up.from);
+  });
+  // Once the http page shows, drop the failed https try from the tab's history, so Back skips it.
+  wc.on('did-navigate', () => {
+    const bad = tab.fellBack;
+    if (!bad || wc.getURL() === bad) return; // that was its error page
+    tab.fellBack = null;
+    const h = wc.navigationHistory, i = h.getActiveIndex() - 1;
+    if (i >= 0 && h.getEntryAtIndex(i)?.url === bad) h.removeEntryAtIndex(i);
+  });
+}
 function watchPopup(win, tab) {
-  const pc = win.webContents;
+  const pc = win.webContents, id = pc.id;
+  const popup = { view: { webContents: pc }, get w() { return tab.w; }, win, popupOf: tab, blocked: 0, log: [] };
+  Win.popups.set(id, popup);
+  win.once('closed', () => Win.popups.delete(id));
+  Guard.guardWorkers(popup);
+  watchLoads(popup);
   if (tab.w.kind === 'tor') pc.setWebRTCIPHandlingPolicy('disable_non_proxied_udp'); // WebRTC must not reveal the real IP
   const label = () => { if (!win.isDestroyed()) win.setTitle([Guard.hostOf(pc.getURL()) || 'Popup', pc.getTitle()].filter(Boolean).join(' — ')); };
   pc.on('page-title-updated', (e) => { e.preventDefault(); label(); });
   pc.on('did-navigate', label);
   pc.on('did-navigate-in-page', label);
   pc.setWindowOpenHandler((d) => openFromPage(tab, pc, d));
-  pc.on('will-prevent-unload', (e) => { if (Commands.ask({ win }, ...LEAVE)) e.preventDefault(); });
+  pc.on('will-prevent-unload', (e) => { if (S.quitting || Commands.ask({ win }, ...LEAVE)) e.preventDefault(); }); // quitting has begun: it can't stop halfway
   pc.on('did-create-window', (child) => watchPopup(child, tab));
 }
 // A page with unsaved changes asks before it goes; preventDefault() on will-prevent-unload lets it go.
@@ -100,7 +130,7 @@ function placeFind(w) {
 }
 function showFind(w, step) {
   if (!Win.live(w) || !active(w)) return;
-  if (step && w.findView.getVisible() && w.lastFind) return active(w).findInPage(w.lastFind, { forward: step > 0, findNext: false });
+  if (step && w.findView.getVisible() && w.lastFind) return Reading.shownPage(w).findInPage(w.lastFind, { forward: step > 0, findNext: false });
   Overlays.hideOverlays(w);
   placeFind(w);
   w.findView.webContents.send('edit', { text: w.lastFind || '' });
@@ -109,9 +139,10 @@ function showFind(w, step) {
 }
 function closeFind(w) {
   if (!Win.live(w) || !w.findView?.getVisible()) return;
-  active(w)?.stopFindInPage('keepSelection');
+  const page = Reading.shownPage(w);
+  page?.stopFindInPage('keepSelection');
   Overlays.hideView(w, w.findView);
-  active(w)?.focus();
+  page?.focus();
 }
 // from: { guest: the page Chromium already made for window.open, opener: the tab it came from, background: don't switch
 // to it, postBody / referrer: what the link or form sends }.
@@ -143,11 +174,7 @@ function createTab(w, url, restore, lazy, from = {}) {
     if (tab.w.activeId === wc.id) offerTab(tab, 'hung', "This page isn't responding.", () => { tab.restarting = true; wc.forcefullyCrashRenderer(); wc.reload(); });
   });
   wc.on('responsive', () => { if (S.toastOffer?.kind === 'hung' && S.toastOffer.tab === tab) { clearTimeout(S.toastTimer); Overlays.hideView(S.toastOffer.w, S.toastOffer.w.toastView); S.toastOffer = null; } });
-  // A page that can't load shows Chromium's empty error page; fill it in. Its address stays the one that failed, so Reload retries.
-  wc.on('did-fail-load', (_, code, desc, url, isMainFrame) => {
-    if (!isMainFrame || code === -3 || url === tab.fellBack || url === tab.upgraded?.to) return; // -3: stopped or replaced; the others: Guard retries over http
-    wc.executeJavaScript(`(${renderError})(${JSON.stringify(errorText(code, desc, url, tab.w.kind === 'tor'))})`).catch(() => {});
-  });
+  watchLoads(tab);
   wc.on('focus', () => Overlays.hideOverlays(tab.w)); // clicking into the page closes overlays
   // HTML fullscreen (a video's fullscreen button): Electron makes the window fullscreen; the page covers the tabs and toolbar
   // (from the permission request: see watchFullscreen) until it leaves.
@@ -170,23 +197,6 @@ function createTab(w, url, restore, lazy, from = {}) {
     if (!Win.isNewTab(wc.getURL())) return PageMenu.showPageMenu(tab, p);
     if (p.linkURL) Overlays.bookmarkMenu(tab.w, p.linkURL);
     else if (tab.w.kind === 'normal' && !p.isEditable) Wallpaper.showWallpaperMenu(tab.w);
-  });
-  // An address Guard upgraded to https that fails to load (no https there, or a bad certificate) loads over http instead.
-  wc.on('did-fail-load', (_, code, _desc, url, isMainFrame) => {
-    const up = tab.upgraded;
-    if (!isMainFrame || code === -3 || !up || url !== up.to) return; // -3: stopped, or replaced by another navigation
-    tab.upgraded = null;
-    tab.fellBack = up.to;
-    Guard.httpOnly.add(Guard.hostOf(up.from));
-    wc.loadURL(up.from);
-  });
-  // Once the http page shows, drop the failed https try from the tab's history, so Back skips it.
-  wc.on('did-navigate', () => {
-    const bad = tab.fellBack;
-    if (!bad || wc.getURL() === bad) return; // that was its error page
-    tab.fellBack = null;
-    const h = wc.navigationHistory, i = h.getActiveIndex() - 1;
-    if (i >= 0 && h.getEntryAtIndex(i)?.url === bad) h.removeEntryAtIndex(i);
   });
   // "Forget me when I close this site": leaving a site, or closing its tab, may be the last of it (see forgetSite).
   wc.on('did-navigate', (_, url) => {
@@ -360,6 +370,7 @@ function closeTab(id, back) {
     if (!Private.isPrivate(w)) Data.saveClosedTabs();
   }
   const wc = tab.view.webContents;
+  if (tab.site) Guard.beforeQuit(new Promise((r) => wc.once('destroyed', r))); // see forgetSite
   dropTab(tab, id, back);
   wc.close();
 }

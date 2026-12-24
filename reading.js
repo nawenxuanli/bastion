@@ -24,6 +24,11 @@ async function checkReadable(tab) {
   }
   if (ok !== !!tab.readable) { tab.readable = ok; Commands.sendState(tab.w); }
 }
+// What you see in a window: the article in reading mode, else the active tab's page.
+function shownPage(w) {
+  const tab = w?.tabs.get(w.activeId);
+  return tab?.reading && w.readerView ? w.readerView.webContents : tab?.view.webContents;
+}
 async function toggleReader(w) {
   const tab = w?.tabs.get(w.activeId);
   if (!tab) return;
@@ -35,11 +40,13 @@ async function toggleReader(w) {
 ; const a = new Readability(document.cloneNode(true)).parse();
   return a && { title: String(a.title || ''), byline: String(a.byline || ''), siteName: String(a.siteName || ''), content: String(a.content || ''), length: +a.length || 0 }; })()`).catch(() => null);
   if (!a?.content || Win.tabOf(wc.id) !== tab) return Toast.showToast(tab.w, 'No article found on this page', '');
+  if (tab.w.activeId === wc.id) Tabs.closeFind(tab.w); // it was searching the page underneath
   tab.reading = { ...a, minutes: Math.max(1, Math.round((a.length || 0) / 1300)) }; // ~5.5 characters a word, 230 words a minute
   showReader(tab.w);
   Commands.sendState(tab.w);
 }
 function leaveReader(tab) {
+  if (shownPage(tab.w) === tab.w.readerView?.webContents) Tabs.closeFind(tab.w);
   tab.reading = null;
   if (Win.live(tab.w)) { showReader(tab.w); Commands.sendState(tab.w); }
 }
@@ -49,6 +56,7 @@ function readerView(w) {
   const wc = view.webContents;
   w.readerReady = new Promise((r) => wc.once('did-finish-load', r));
   wc.loadFile(path.join(__dirname, 'ui', 'reader.html'));
+  wc.on('found-in-page', (_, r) => w.findView.webContents.send('edit', { matches: r.matches, active: r.activeMatchOrdinal }));
   // A link in the article opens in the tab (leaving reading mode), or in a new tab.
   wc.on('will-navigate', (e, url) => {
     e.preventDefault();
@@ -83,4 +91,4 @@ async function showReader(w) {
   view.webContents.focus();
 }
 
-Object.assign(module.exports, { checkReadable, toggleReader, leaveReader, showReader });
+Object.assign(module.exports, { checkReadable, shownPage, toggleReader, leaveReader, showReader });

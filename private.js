@@ -35,8 +35,8 @@ function sessionFor(kind) {
 // session ends), and the rest are refused. Tor windows refuse those too, without asking: they'd identify you.
 const SITE_ALLOW = new Set(['fullscreen', 'pointerLock', 'keyboardLock', 'clipboard-sanitized-write', 'mediaKeySystem', 'speaker-selection']);
 const SITE_ASK = {
-  media: (d) => [d.mediaTypes?.includes('video') && 'your camera', d.mediaTypes?.includes('audio') && 'your microphone'].filter(Boolean).join(' and ') || 'your camera and microphone',
-  geolocation: () => 'your location',
+  media: (d) => `use ${[d.mediaTypes?.includes('video') && 'your camera', d.mediaTypes?.includes('audio') && 'your microphone'].filter(Boolean).join(' and ') || 'your camera and microphone'}`,
+  geolocation: () => 'use your location',
   notifications: () => 'show notifications',
   'clipboard-read': () => 'see what you copy (read the clipboard)',
   'display-capture': () => 'share your screen',
@@ -49,12 +49,12 @@ const answersOf = (s) => siteAnswers.get(s) || siteAnswers.set(s, new Map()).get
 const answerKeys = (origin, permission, d) => (permission === 'media' ? (d.mediaTypes?.length ? d.mediaTypes : ['audio', 'video'])
   : permission === 'openExternal' ? [String(d.externalURL || '').split(':')[0].toLowerCase()] : ['']).map((x) => `${origin} ${permission} ${x}`);
 function askSite(s, wc, permission, details) {
-  const t = Win.tabOf(wc.id);
+  const t = Win.pageTab(wc.id);
   const origin = Autofill.originOf(details.requestingUrl || wc.getURL());
   if (!t || !origin || t.w.kind === 'tor') return Promise.resolve(false);
   const keys = answerKeys(origin, permission, details), answers = answersOf(s);
   if (keys.every((k) => answers.has(k))) return Promise.all(keys.map((k) => answers.get(k))).then((all) => all.every(Boolean));
-  const asking = dialog.showMessageBox(t.w.win, { type: 'question', message: `Allow ${Autofill.hostLabel(origin)} to ${SITE_ASK[permission](details)}?`,
+  const asking = dialog.showMessageBox(t.win || t.w.win, { type: 'question', message: `Allow ${Autofill.hostLabel(origin)} to ${SITE_ASK[permission](details)}?`,
     buttons: ['Allow', 'Don’t Allow'], defaultId: 1, cancelId: 1 }).then(({ response }) => response === 0, () => false)
     .then((ok) => { for (const k of keys) answers.set(k, ok); return ok; });
   for (const k of keys) answers.set(k, asking); // a second request while the prompt is up waits for the same answer
@@ -136,10 +136,13 @@ async function closeWindowsOf(...kinds) {
   }
 }
 
+function dropDownloads(s) { // like Chrome: a private download stops with its windows
+  for (const d of S.downloads) if (d.ses === s) d.item?.cancel();
+  S.downloads = S.downloads.filter((d) => d.ses !== s);
+}
 function endPrivate(kind) {
   const s = sessionFor(kind);
-  for (const d of S.downloads) if (d.ses === s) d.item?.cancel(); // like Chrome: a private download stops with its windows
-  S.downloads = S.downloads.filter((d) => d.ses !== s);
+  dropDownloads(s);
   Tabs.closePopupsOf(s);
   s.clearStorageData().catch(() => {});
   s.clearCache().catch(() => {});
@@ -260,6 +263,7 @@ async function newTorIdentity(from) {
   }
   stopTor();
   const s = sessionFor('tor');
+  dropDownloads(s); // the new identity must not carry on the old one's
   Tabs.closePopupsOf(s);
   await Promise.all([s.clearStorageData(), s.clearCache(), s.clearAuthCache(), s.closeAllConnections()].map((p) => p.catch(() => {})));
   try { await startTor(); } catch (e) { console.error('Tor failed to start:', e); }

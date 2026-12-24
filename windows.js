@@ -37,6 +37,9 @@ const TOAST_W = 380, TOAST_H = 52, TOAST_MS = 6000;
 const live = (w) => w && !w.win.isDestroyed();
 const focusedW = () => [...windows].find((w) => w.win === BrowserWindow.getFocusedWindow()) || (live(S.lastW) ? S.lastW : [...windows][0]);
 const tabOf = (id) => { for (const w of windows) if (w.tabs.has(id)) return w.tabs.get(id); };
+// Popups (sign-in, payment) by webContents id, as records shaped like a tab, so Guard and site permissions treat them the same (see watchPopup).
+const popups = new Map();
+const pageTab = (id) => tabOf(id) || popups.get(id);
 const allTabs = () => [...windows].flatMap((w) => [...w.tabs]);
 
 function frontWindow() {
@@ -81,6 +84,7 @@ function createWindow(saved = {}, empty = false, kind = 'normal') {
     webPreferences: { preload: path.join(__dirname, 'ui', 'preload.js'), sandbox: true, contextIsolation: true },
   });
   windows.add(w);
+  if (kind === 'normal') S.lastClosed = null; // the session is this window's now; the last one stays in Reopen Closed Window
   S.lastW = w;
   w.win.loadFile(path.join(__dirname, 'ui', 'index.html'), { query: { platform: process.platform } });
   w.win.webContents.on('did-finish-load', () => { // bookmarks bar needs the list at startup
@@ -99,15 +103,18 @@ function createWindow(saved = {}, empty = false, kind = 'normal') {
   w.win.on('resize', () => { Tabs.layout(w); Overlays.hideOverlays(w); Overlays.hideView(w, w.toastView); Overlays.hideView(w, w.tabSearchView); if (w.findView.getVisible()) Tabs.placeFind(w); SignIn.showSignIn(w); });
   w.win.on('close', () => { // tabs are still there; closing the last tab saves an empty session
     if (S.quitting || Private.isPrivate(w)) return; // private and Tor windows can't be reopened
-    if ([...windows].filter((x) => !Private.isPrivate(x)).length === 1) return Tabs.saveSession();
+    const last = [...windows].filter((x) => !Private.isPrivate(x)).length === 1;
+    if (last) Tabs.saveSession();
     const snap = Tabs.snapshot(w);
     if (!snap.tabs.some(Boolean)) return; // nothing worth reopening
+    if (last) S.lastClosed = snap; // it comes back at the next launch, so quitting takes it off this list again (main.js)
     S.closedWindows.push(snap);
     if (S.closedWindows.length > 10) S.closedWindows.shift();
     Data.saveClosedWindows();
   });
   w.win.on('closed', () => {
     windows.delete(w);
+    if (!windows.size) for (const t of w.tabs.values()) t.site = null; // Bastion quits and these tabs come back: not "closed" for Forget me
     for (const t of w.tabs.values()) t.view.webContents.close(); // stop its pages, sound included
     for (const v of [w.suggestView, w.editView, w.dlView, w.findView, w.toastView, w.tabSearchView, w.loginView, w.readerView]) v?.webContents.close();
     w.tabs.clear();
@@ -131,6 +138,6 @@ const whenWindows = (open) => (S.pendingOpens ? S.pendingOpens.push(open) : open
 
 Object.assign(module.exports, {
   uiTop, sideWidth, placeWindowButtons, BAR_HEIGHT, PANEL_WIDTH, NEWTAB, isNewTab, SEARCH, SUGGEST_ROW, SUGGEST_PAD,
-  windows, TOAST_W, TOAST_H, TOAST_MS, live, focusedW, tabOf, allTabs, frontWindow, windowColor, createWindow,
+  windows, TOAST_W, TOAST_H, TOAST_MS, live, focusedW, tabOf, popups, pageTab, allTabs, frontWindow, windowColor, createWindow,
   whenWindows
 });

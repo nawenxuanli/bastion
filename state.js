@@ -1,6 +1,7 @@
 // Shared state: values several modules read and replace, kept as properties of one object (S.store, S.history, …).
 
 module.exports = {
+  lastClosed: null, // the last normal window's snapshot, if it closed and none opened since (windows.js)
   lastW: null, // most recently focused window: menu commands and ⇧⌘T act on it
   quitting: false,
   ses: undefined, // the normal windows' session, persist:browsing
