@@ -97,6 +97,7 @@ function watchPopup(win, tab) {
 // A page with unsaved changes asks before it goes; preventDefault() on will-prevent-unload lets it go.
 const LEAVE = ['Leave this page?', 'Changes you made may not be saved.', 'Leave'];
 const CLOSE = ['Close this tab?', 'Changes you made may not be saved.', 'Close Tab'];
+const UNLOAD = ['Unload this tab?', 'Changes you made may not be saved.', 'Unload'];
 // A link or script in `wc` (a tab, or a popup of it) opening another window: a popup, a new tab (in the background for
 // ⌘-click and middle-click), a Bastion window (⇧-click), or another app.
 const TAB_PREFS = { sandbox: true, contextIsolation: true, nodeIntegrationInSubFrames: true };
@@ -161,8 +162,14 @@ function createTab(w, url, restore, lazy, from = {}) {
   // Handlers use tab.w, not w: the tab can move to another window.
   wc.setWindowOpenHandler((d) => openFromPage(tab, wc, d));
   wc.on('will-prevent-unload', (e) => {
-    const { closing } = tab;
-    clearTimeout(closing?.timer); // it answered: no hurry now
+    const { closing, unloading } = tab;
+    clearTimeout((closing || unloading)?.timer); // it answered: no hurry now
+    if (unloading) {
+      if (unloading.manual && Commands.ask(tab.w, ...UNLOAD)) return e.preventDefault();
+      tab.unloading = null;
+      tab.lastActive = Date.now(); // unsaved changes: it stays loaded, and is tried again later
+      return;
+    }
     if (closing && tab.w.activeId !== wc.id) activate(wc.id); // show the page the question is about
     if (Commands.ask(tab.w, ...(closing ? CLOSE : LEAVE))) return e.preventDefault();
     tab.closing = null;
@@ -215,7 +222,7 @@ function createTab(w, url, restore, lazy, from = {}) {
     tab.siteUrl = url;
     if (site) tab.siteOrigins.add(new URL(url).origin);
   });
-  wc.once('destroyed', () => { if (tab.site) Guard.forgetSite(tab, tab.siteUrl, tab.siteOrigins); });
+  wc.once('destroyed', () => { if (tab.site && !tab.unloading) Guard.forgetSite(tab, tab.siteUrl, tab.siteOrigins); });
   Guard.guardWorkers(tab);
   Archives.serveArchive(tab);
   Player.watchPlayer(tab);
@@ -227,9 +234,10 @@ function createTab(w, url, restore, lazy, from = {}) {
   wc.on('did-start-navigation', (d) => { if (d.isMainFrame && !d.isSameDocument) { Autofill.pwLeaving(tab, wcId); SignIn.answerSignIn(tab, null); } });
   wc.once('destroyed', () => {
     Autofill.pwForget(wcId);
-    const { closing } = tab;
-    clearTimeout(closing?.timer);
+    const { closing, unloading } = tab;
+    clearTimeout((closing || unloading)?.timer);
     if (Win.tabOf(wcId) === tab) {
+      if (unloading) return unloading.finish();
       if (closing) rememberClosed(tab, wcId, closing.nav);
       dropTab(tab, wcId, closing ? closing.back : tab.opener); // no `closing`: the page closed itself (window.close), back to the one that opened it
     }
@@ -324,27 +332,36 @@ function togglePin(id) {
 }
 
 // Tabs not looked at for this long are unloaded to free memory, and reload when clicked (like restored tabs).
+// The page is asked first: one with unsaved changes stays loaded, unless you chose Unload Tab and confirm.
 const UNLOAD_AFTER_MS = Number(process.env.BASTION_UNLOAD_MS) || 30 * 60 * 1000; // env var only to test quickly
 const canUnload = (id) => { const t = Win.tabOf(id); return !!t && !t.later && id !== t.w.activeId && !Win.isNewTab(t.view.webContents.getURL()); };
 function unloadTab(id, manual) {
   const t = Win.tabOf(id);
   if (!canUnload(id)) return;
-  const { w } = t;
   const wc = t.view.webContents;
+  if (t.unloading || t.closing) return;
   if (!manual && (wc.isCurrentlyAudible() || wc.isLoading())) return; // keep music/video playing
   const s = navState(t);
   if (!s.entries.length) return;
-  const pos = [...w.tabs.keys()].indexOf(id);
   const title = wc.getTitle();
   const muted = wc.isAudioMuted();
+  const timer = manual && setTimeout(() => wc.close(), 2000); // a frozen page may never answer: see closeTab
+  t.unloading = { manual, timer, finish: () => replaceUnloaded(t, id, s, title, muted) };
+  wc.close({ waitForBeforeUnload: true }); // ends its renderer process if no other tab shares it
+}
+// The page of tab `t` is gone: put an unloaded tab with its history in its place.
+function replaceUnloaded(t, id, s, title, muted) {
+  const { w } = t;
+  const pos = [...w.tabs.keys()].indexOf(id);
+  const shown = w.activeId === id; // clicked just as it went
   w.win.contentView.removeChildView(t.view);
   w.tabs.delete(id);
-  wc.close(); // ends its renderer process if no other tab shares it
   const fresh = w.tabs.get(createTab(w, null, { ...s, pinned: t.pinned, group: t.group }, true));
   fresh.favicon = t.favicon || fresh.favicon;
   fresh.view.webContents.setAudioMuted(muted); // stays muted after it reloads
   if (title && s.entries[s.index]) s.entries[s.index].title = title; // show the latest title
   moveNewestTabTo(w, pos);
+  if (shown) return activate(fresh.view.webContents.id);
   Commands.sendState(w);
 }
 setInterval(() => {
@@ -378,7 +395,8 @@ function closeTab(id, back) {
   const tab = Win.tabOf(id);
   if (!tab) return;
   const wc = tab.view.webContents;
-  clearTimeout(tab.closing?.timer);
+  clearTimeout((tab.closing || tab.unloading)?.timer);
+  tab.unloading = null;
   tab.closing?.done();
   return new Promise((done) => {
     const timer = setTimeout(() => wc.close(), 2000); // a frozen page may never answer: close it anyway

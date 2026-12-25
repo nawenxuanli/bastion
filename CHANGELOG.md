@@ -5,6 +5,7 @@
 **New**
 
 - Closing a tab with unsaved changes asks first, also with Close Other Tabs and the like. Closing a whole window or quitting doesn't ask yet.
+- A tab with unsaved changes stays loaded in the background, instead of losing them after 30 minutes. Unload Tab asks first.
 
 ## 0.9.4 (beta)
 
