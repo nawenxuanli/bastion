@@ -171,8 +171,8 @@ const commands = {
     Tabs.activate(id);
     t.w.win.focus();
   },
-  tabSearchClose: (id, w) => {
-    if (Win.tabOf(id)?.w.kind === w.kind) Tabs.closeTab(id);
+  tabSearchClose: async (id, w) => {
+    if (Win.tabOf(id)?.w.kind === w.kind) await Tabs.closeTab(id);
     if (Win.live(w)) w.tabSearchView.webContents.send('tab-search', Overlays.tabSearchItems(w, false));
   },
   tabSearchReopen: (i, w) => { Overlays.hideView(w, w.tabSearchView); commands.reopenTab(i, w); },
