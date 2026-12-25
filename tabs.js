@@ -96,6 +96,7 @@ function watchPopup(win, tab) {
 }
 // A page with unsaved changes asks before it goes; preventDefault() on will-prevent-unload lets it go.
 const LEAVE = ['Leave this page?', 'Changes you made may not be saved.', 'Leave'];
+const CLOSE = ['Close this tab?', 'Changes you made may not be saved.', 'Close Tab'];
 // A link or script in `wc` (a tab, or a popup of it) opening another window: a popup, a new tab (in the background for
 // ⌘-click and middle-click), a Bastion window (⇧-click), or another app.
 const TAB_PREFS = { sandbox: true, contextIsolation: true, nodeIntegrationInSubFrames: true };
@@ -159,7 +160,14 @@ function createTab(w, url, restore, lazy, from = {}) {
 
   // Handlers use tab.w, not w: the tab can move to another window.
   wc.setWindowOpenHandler((d) => openFromPage(tab, wc, d));
-  wc.on('will-prevent-unload', (e) => { if (Commands.ask(tab.w, ...LEAVE)) e.preventDefault(); });
+  wc.on('will-prevent-unload', (e) => {
+    const { closing } = tab;
+    clearTimeout(closing?.timer); // it answered: no hurry now
+    if (closing && tab.w.activeId !== wc.id) activate(wc.id); // show the page the question is about
+    if (Commands.ask(tab.w, ...(closing ? CLOSE : LEAVE))) return e.preventDefault();
+    tab.closing = null;
+    closing?.done();
+  });
   wc.on('did-create-window', (win) => watchPopup(win, tab));
   wc.on('found-in-page', (_, r) => { if (tab.w.activeId === wc.id) tab.w.findView.webContents.send('edit', { matches: r.matches, active: r.activeMatchOrdinal }); });
   wc.on('did-navigate', () => { tab.crashed = false; if (tab.w.activeId === wc.id) closeFind(tab.w); });
@@ -219,7 +227,13 @@ function createTab(w, url, restore, lazy, from = {}) {
   wc.on('did-start-navigation', (d) => { if (d.isMainFrame && !d.isSameDocument) { Autofill.pwLeaving(tab, wcId); SignIn.answerSignIn(tab, null); } });
   wc.once('destroyed', () => {
     Autofill.pwForget(wcId);
-    if (Win.tabOf(wcId) === tab) dropTab(tab, wcId, tab.opener); // the page closed itself (window.close): back to the one that opened it
+    const { closing } = tab;
+    clearTimeout(closing?.timer);
+    if (Win.tabOf(wcId) === tab) {
+      if (closing) rememberClosed(tab, wcId, closing.nav);
+      dropTab(tab, wcId, closing ? closing.back : tab.opener); // no `closing`: the page closed itself (window.close), back to the one that opened it
+    }
+    closing?.done();
   });
   wc.on('did-navigate-in-page', (_, url, isMainFrame) => { if (isMainFrame && !Private.isPrivate(tab.w)) Data.recordVisit(url, wc.getTitle()); });
   wc.on('page-title-updated', (_, title) => {
@@ -358,21 +372,29 @@ function activate(id) {
   Commands.sendState(w);
 }
 
+// The page may ask first (unsaved changes), so the tab goes when its page has: see 'destroyed' in createTab.
+// Resolves once the tab is closed, or kept.
 function closeTab(id, back) {
   const tab = Win.tabOf(id);
   if (!tab) return;
+  const wc = tab.view.webContents;
+  clearTimeout(tab.closing?.timer);
+  tab.closing?.done();
+  return new Promise((done) => {
+    const timer = setTimeout(() => wc.close(), 2000); // a frozen page may never answer: close it anyway
+    tab.closing = { nav: navState(tab), back, done, timer };
+    wc.close({ waitForBeforeUnload: true });
+  });
+}
+// Keep a closing tab for Reopen Closed Tab.
+function rememberClosed(tab, id, s) {
   const { w } = tab;
-  const s = navState(tab);
   if (s.entries.length && !Win.isNewTab(s.entries[s.index]?.url || '')) {
     const list = Private.isPrivate(w) ? w.closed : S.closedTabs; // a private window keeps its own, in memory only
     list.push({ ...s, pos: [...w.tabs.keys()].indexOf(id), pinned: !!tab.pinned, group: tab.group });
     if (list.length > 25) list.shift();
     if (!Private.isPrivate(w)) Data.saveClosedTabs();
   }
-  const wc = tab.view.webContents;
-  if (tab.site) Guard.beforeQuit(new Promise((r) => wc.once('destroyed', r))); // see forgetSite
-  dropTab(tab, id, back);
-  wc.close();
 }
 // Take a tab out of its window; `back`: the tab to show next, if it's still there (else the one beside it).
 function dropTab(tab, id, back) {
@@ -467,11 +489,11 @@ function duplicateTab(id) {
 
 // Switch to `keep` first if the active tab is going, so closing never loads unloaded tabs in between.
 // Right to left, so each closed tab's saved position stays right and ⇧⌘T puts them back in order.
-function closeTabs(keep, ids) {
+async function closeTabs(keep, ids) {
   const t = Win.tabOf(keep);
   if (!t) return;
   if (ids.includes(t.w.activeId)) activate(keep);
-  for (const id of [...ids].reverse()) closeTab(id);
+  for (const id of [...ids].reverse()) await closeTab(id); // one question at a time
 }
 // Pinned tabs are left out of bulk closing.
 const unpinned = (w, ids) => ids.filter((x) => !w.tabs.get(x).pinned);

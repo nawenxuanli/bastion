@@ -1,5 +1,11 @@
 # Bastion release notes
 
+## Unreleased
+
+**New**
+
+- Closing a tab with unsaved changes asks first, also with Close Other Tabs and the like. Closing a whole window or quitting doesn't ask yet.
+
 ## 0.9.4 (beta)
 
 **Fixed**

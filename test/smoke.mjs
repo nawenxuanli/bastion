@@ -78,6 +78,10 @@ try {
   const opened = await waitFor(async () => (await tabs()) === before + 1, 5000);
   await page.ev('window.child?.close()');
   check('a tab the page opened stays linked and can close itself', linked && opened && await waitFor(async () => (await tabs()) === before, 5000));
+  await page.ev("window.open('/child'); 1");
+  const again = await waitFor(async () => (await tabs()) === before + 1, 5000);
+  await ui.ev("[...document.querySelectorAll('.tab')].at(-1).querySelector('.close').click()");
+  check('a tab closes from its button', again && await waitFor(async () => (await tabs()) === before, 5000));
 
   await page.send('Page.navigate', { url: `http://127.0.0.1:${closed}/` });
   const errText = await waitFor(async () => { const p = await attach((u) => u.startsWith(`http://127.0.0.1:${closed}`)); const t = await p?.ev('document.body.innerText'); p?.close(); return /isn't answering/.test(t || '') && t; });
