@@ -98,6 +98,26 @@ function watchPopup(win, tab) {
 const LEAVE = ['Leave this page?', 'Changes you made may not be saved.', 'Leave'];
 const CLOSE = ['Close this tab?', 'Changes you made may not be saved.', 'Close Tab'];
 const UNLOAD = ['Unload this tab?', 'Changes you made may not be saved.', 'Unload'];
+// Closing a window or quitting takes many pages at once, so ask each whether it has unsaved changes before any of them goes:
+// an event like the one a closing page gets, in each of its frames. A frozen page counts as having none.
+const UNSAVED = `(() => { const e = document.createEvent('BeforeUnloadEvent'); e.initEvent('beforeunload', false, true); window.dispatchEvent(e); return e.defaultPrevented || !!e.returnValue; })()`;
+async function hasUnsaved(t) {
+  try {
+    const frames = t.view.webContents.mainFrame.framesInSubtree.map((f) => f.executeJavaScript(UNSAVED).catch(() => false));
+    return await Promise.race([Promise.all(frames).then((r) => r.includes(true)), new Promise((r) => setTimeout(r, 1000, false))]);
+  } catch { return false; } // crashed
+}
+// One question for all of `tabs` (popups too), if any has unsaved changes. True: go ahead.
+async function okToLose(tabs, message, ok) {
+  const answers = await Promise.all(tabs.map((t) => !t.later && hasUnsaved(t)));
+  const unsaved = tabs.filter((t, i) => answers[i] && !t.view.webContents?.isDestroyed() && (t.popupOf || Win.live(t.w)));
+  if (!unsaved.length) return true;
+  const [t] = unsaved;
+  const shown = t.popupOf ? t : t.w;
+  shown.win.show(); // show the page the question is about
+  if (!t.popupOf) activate(t.view.webContents.id);
+  return Commands.ask(shown, message, unsaved.length === 1 ? 'Changes you made may not be saved.' : `Changes you made in ${unsaved.length} tabs may not be saved.`, ok);
+}
 // A link or script in `wc` (a tab, or a popup of it) opening another window: a popup, a new tab (in the background for
 // ⌘-click and middle-click), a Bastion window (⇧-click), or another app.
 const TAB_PREFS = { sandbox: true, contextIsolation: true, nodeIntegrationInSubFrames: true };
@@ -610,7 +630,7 @@ async function showActiveTabMenu(w) {
 }
 
 Object.assign(module.exports, {
-  saveSessionSoon, saveSession, snapshot, closePopupsOf, placeFind, showFind, closeFind, createTab, moveNewestTabTo,
+  okToLose, saveSessionSoon, saveSession, snapshot, closePopupsOf, placeFind, showFind, closeFind, createTab, moveNewestTabTo,
   sortPinned, activate, closeTab, startHtmlFull, endHtmlFull, layout, active, toUrl, closeTabs, besides,
   moveTabToNewWindow, tabMenu, showActiveTabMenu
 });

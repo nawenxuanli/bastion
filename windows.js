@@ -41,6 +41,7 @@ const tabOf = (id) => { for (const w of windows) if (w.tabs.has(id)) return w.ta
 const popups = new Map();
 const pageTab = (id) => tabOf(id) || popups.get(id);
 const allTabs = () => [...windows].flatMap((w) => [...w.tabs]);
+const openPages = () => [...allTabs().map(([, t]) => t), ...popups.values()].filter((t) => !t.later); // loaded tabs, and popups
 
 function frontWindow() {
   const w = [...windows].find((x) => live(x) && x.kind === 'normal') || createWindow({ tabs: [] }, true);
@@ -101,7 +102,16 @@ function createWindow(saved = {}, empty = false, kind = 'normal') {
     else if (w.htmlFull) Tabs.active(w)?.executeJavaScript('document.exitFullscreen()', true).catch(() => {});
   });
   w.win.on('resize', () => { Tabs.layout(w); Overlays.hideOverlays(w); Overlays.hideView(w, w.toastView); Overlays.hideView(w, w.tabSearchView); if (w.findView.getVisible()) Tabs.placeFind(w); SignIn.showSignIn(w); });
-  w.win.on('close', () => { // tabs are still there; closing the last tab saves an empty session
+  w.win.on('close', (e) => { // tabs are still there; closing the last tab saves an empty session
+    if (!S.quitting && !w.agreed && [...w.tabs.values()].some((t) => !t.later)) { // unsaved changes? Then it closes again
+      e.preventDefault();
+      w.asking ??= Tabs.okToLose([...w.tabs.values()], 'Close this window?', 'Close Window').then((ok) => {
+        w.asking = null;
+        if (ok && live(w)) { w.agreed = true; w.win.close(); }
+        return ok;
+      });
+      return;
+    }
     if (S.quitting || Private.isPrivate(w)) return; // private and Tor windows can't be reopened
     const last = [...windows].filter((x) => !Private.isPrivate(x)).length === 1;
     if (last) Tabs.saveSession();
@@ -138,6 +148,6 @@ const whenWindows = (open) => (S.pendingOpens ? S.pendingOpens.push(open) : open
 
 Object.assign(module.exports, {
   uiTop, sideWidth, placeWindowButtons, BAR_HEIGHT, PANEL_WIDTH, NEWTAB, isNewTab, SEARCH, SUGGEST_ROW, SUGGEST_PAD,
-  windows, TOAST_W, TOAST_H, TOAST_MS, live, focusedW, tabOf, popups, pageTab, allTabs, frontWindow, windowColor, createWindow,
+  windows, TOAST_W, TOAST_H, TOAST_MS, live, focusedW, tabOf, popups, pageTab, allTabs, openPages, frontWindow, windowColor, createWindow,
   whenWindows
 });

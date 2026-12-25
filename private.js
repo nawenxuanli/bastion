@@ -125,15 +125,19 @@ function closeNormalWindows() {
 // the one kept for the next launch and the others go to Reopen Closed Window. Bastion
 // quits after the last one, like closing them all yourself (⌘Q keeps them all instead).
 async function closeAllWindows() {
-  await closeWindowsOf('private', 'tor');
-  await closeWindowsOf('normal');
+  if (await closeWindowsOf('private', 'tor')) await closeWindowsOf('normal');
 }
 
+// False if you kept one (unsaved changes): the rest stay open too.
 async function closeWindowsOf(...kinds) {
   for (const w of [...Win.windows]) {
     if (!Win.live(w) || !kinds.includes(w.kind)) continue;
-    await new Promise((done) => { w.win.once('closed', done); w.win.close(); });
+    const closed = new Promise((done) => w.win.once('closed', done));
+    w.win.close();
+    if (w.asking && !(await w.asking)) return false;
+    await closed;
   }
+  return true;
 }
 
 function dropDownloads(s) { // like Chrome: a private download stops with its windows
@@ -164,7 +168,7 @@ async function privateFavicon(tab, iconUrl) {
       if (res.ok && type.startsWith('image/')) data = `data:${type};base64,${Buffer.from(await res.arrayBuffer()).toString('base64')}`;
     } catch {}
   }
-  if (tab.view.webContents.isDestroyed() || tab.view.webContents.getURL() !== pageUrl || data.length > 64e3) return;
+  if (!tab.view.webContents || tab.view.webContents.isDestroyed() || tab.view.webContents.getURL() !== pageUrl || data.length > 64e3) return;
   tab.favicon = data;
   Commands.sendState(tab.w);
 }
