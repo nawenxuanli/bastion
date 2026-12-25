@@ -4,6 +4,7 @@ module.exports = {
   lastClosed: null, // the last normal window's snapshot, if it closed and none opened since (windows.js)
   lastW: null, // most recently focused window: menu commands and ⇧⌘T act on it
   quitting: false,
+  quitAgreed: false, // you were asked about unsaved changes, so the quit that follows doesn't ask again
   ses: undefined, // the normal windows' session, persist:browsing
   shields: null, // the adblock engine, once loaded
   toastOffer: null, // { kind: 'undo' | 'redo', run, w } for the toast's button and ⌘Z / ⇧⌘Z, while it shows

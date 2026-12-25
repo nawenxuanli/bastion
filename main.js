@@ -50,6 +50,7 @@ app.whenReady().then(async () => {
   setTimeout(Updater.autoUpdateCheck, 10e3); // after the windows are back
   setInterval(Updater.autoUpdateCheck, 864e5);
   powerMonitor.on('resume', Downloads.resumeAfterWake);
+  powerMonitor.on('shutdown', () => { poweringOff = Date.now(); });
   try { await Guard.setupShields(); } catch (e) { console.error('Guard failed to load, browsing unprotected:', e); }
 
   Menus.buildMenu();
@@ -73,8 +74,20 @@ function dropLastClosed() {
   S.closedWindows = S.closedWindows.filter((x) => x !== S.lastClosed);
   Data.saveClosedWindows();
 }
+let askingToQuit = null, poweringOff = 0;
 // Save all windows before they start closing, so quitting brings every window back.
 app.on('before-quit', (e) => {
+  // Unsaved changes? Asking takes a moment, so quit again after it. Not while the Mac shuts down or logs out: stopping a
+  // quit, even for a moment, cancels that. (A minute: another app may have cancelled it.)
+  if (!S.quitAgreed && Date.now() - poweringOff > 60_000 && Win.openPages().length) {
+    e.preventDefault();
+    askingToQuit ??= Tabs.okToLose(Win.openPages(), 'Quit Bastion?', 'Quit').then((ok) => {
+      askingToQuit = null;
+      if (ok) { S.quitAgreed = true; app.quit(); }
+    });
+    return;
+  }
+  S.quitAgreed = false;
   if (!Downloads.okToQuit()) {
     e.preventDefault();
     if (!Win.windows.size) { dropLastClosed(); Win.createWindow(Files.readJson('session.json').windows?.[0]); } // the last window had closed: bring it back

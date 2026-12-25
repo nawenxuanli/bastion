@@ -1,5 +1,11 @@
 # Bastion release notes
 
+## Unreleased
+
+**New**
+
+- Closing a window or quitting asks first if a tab has unsaved changes: once for all of them, and Cancel keeps every tab. So does installing an update. Shutting down or logging out of the Mac doesn't ask.
+
 ## 0.9.5 (beta)
 
 **New**

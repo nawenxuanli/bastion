@@ -85,6 +85,12 @@ async function installUpdate(release, version) {
     if (plistValue(fresh, 'CFBundleShortVersionString') !== version) throw new Error(`The download isn't version ${version}.`);
     execFileSync('codesign', ['--verify', '--deep', '--strict', fresh]); // complete, unmodified since it was built
     try { execFileSync('xattr', ['-dr', 'com.apple.quarantine', fresh]); } catch {} // not downloaded by a browser, so normally none
+    if (!await Tabs.okToLose(Win.openPages(), 'Quit Bastion to install the update?', 'Quit and Install')) { // before the script, which waits for Bastion to quit
+      fs.rmSync(work, { recursive: true, force: true });
+      if (Win.live(w)) Overlays.hideView(w, w.toastView);
+      return;
+    }
+    S.quitAgreed = true;
     spawn('/bin/sh', ['-c', U.swapScript, 'sh', ...process.argv.slice(1).filter((x) => x.startsWith('--'))], { detached: true, stdio: 'ignore', // reopens with them
       env: { ...process.env, PID: String(process.pid), APP: bundle, NEW: fresh, WORK: work, OLDVER: app.getVersion() } }).unref();
     app.quit(); // the script swaps the app once this process has gone, then opens it

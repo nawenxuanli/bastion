@@ -230,7 +230,7 @@ async function setupShields() {
     if (shieldsDown(wc.getURL(), Win.pageTab(wc.id)?.w) || shieldsFor(wc.getURL(), Win.pageTab(wc.id)?.w).ads === 'allow') return;
     // Only the CSS from here: scriptlets already ran at document start in every frame (scriptletsFor, ui/shields.js).
     // This async path is too late for them, and a second copy patching the player mid-load breaks playback.
-    const sender = { insertCSS: (css, opts) => wc.insertCSS(css, opts), executeJavaScript: () => {} };
+    const sender = { insertCSS: (css, opts) => wc.insertCSS(css, opts).catch(() => {}), executeJavaScript: () => {} };
     return onInjectCosmetic(Object.create(event, { sender: { value: sender } }), url, msg);
   };
 
