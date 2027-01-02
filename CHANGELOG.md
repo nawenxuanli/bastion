@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**New**
+
+- No internet? The offline page has a game: Rampart Run. Space or a click jumps, ↓ ducks. Your best score is kept.
+
 **Fixed**
 
 - With two profiles open, coming back to Bastion from another app shows both, with the one you used last in front. Before, only the profile opened first came back.
