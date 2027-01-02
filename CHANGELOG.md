@@ -1,5 +1,11 @@
 # Bastion release notes
 
+## Unreleased
+
+**Under the hood**
+
+- Electron 45.8.3 (Chromium security fixes).
+
 ## 0.9.6 (beta)
 
 **New**
