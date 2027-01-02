@@ -90,6 +90,15 @@ try {
   await waitFor(async () => (await page.ev('document.title')) === 'Smoke Page');
   page.close(); ui?.close();
 
+  // Opening a profile that's already open shows its window instead of adding one; a "come forward" for a closed one starts nothing.
+  const windows = async () => (await targets()).filter((t) => t.url.includes('/ui/index.html')).length;
+  const exited = (p) => new Promise((r) => { const t = setTimeout(() => { p.kill('SIGKILL'); r(false); }, 10_000); p.on('exit', () => { clearTimeout(t); r(true); }); });
+  const had = await windows();
+  const handed = await exited(start());
+  const none = await exited(start('--profile=closed', '--bring=front'));
+  await sleep(1000);
+  check('opening an open profile adds no window', had === 1 && handed && none && (await windows()) === 1);
+
   await sleep(2500); // the session is saved about a second after a change
   app.kill('SIGKILL');
   const crashed = await waitFor(async () => !(await targets()).length, 10_000);

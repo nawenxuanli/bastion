@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+**Fixed**
+
+- With two profiles open, coming back to Bastion from another app shows both, with the one you used last in front. Before, only the profile opened first came back.
+- Picking a profile that's already open shows its window instead of opening another one.
+
 **Under the hood**
 
 - Electron 45.8.3 (Chromium security fixes).
