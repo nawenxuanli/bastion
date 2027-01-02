@@ -86,6 +86,17 @@ try {
   await page.send('Page.navigate', { url: `http://127.0.0.1:${closed}/` });
   const errText = await waitFor(async () => { const p = await attach((u) => u.startsWith(`http://127.0.0.1:${closed}`)); const t = await p?.ev('document.body.innerText'); p?.close(); return /isn't answering/.test(t || '') && t; });
   check('failed load shows an error page', !!errText);
+  // Offline: the page has the game, Space starts it, and the best score is saved when the first tracker ends the run.
+  const offline = (on) => page.send('Network.emulateNetworkConditions', { offline: on, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  await page.send('Network.enable');
+  await offline(true);
+  await page.send('Page.navigate', { url: `${site}/page` });
+  const game = await waitFor(() => page.ev("/offline/.test(document.title) && document.activeElement.tagName === 'CANVAS'"), 10_000);
+  for (const type of ['keyDown', 'keyUp']) await page.send('Input.dispatchKeyEvent', { type, code: 'Space', key: ' ', windowsVirtualKeyCode: 32 });
+  const best = await waitFor(() => { try { return JSON.parse(fs.readFileSync(path.join(tmp, 'profile', 'shields.json'), 'utf8')).gameBest; } catch { return 0; } }, 15_000);
+  check('offline game plays and keeps its best score', game && best > 0, `best ${best}`);
+  await offline(false);
+
   await page.send('Page.navigate', { url: `${site}/page` });
   await waitFor(async () => (await page.ev('document.title')) === 'Smoke Page');
   page.close(); ui?.close();

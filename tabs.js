@@ -2,6 +2,7 @@
 const B = require('./bookmarks');
 const { BrowserWindow, Menu, WebContentsView, clipboard, screen } = require('electron');
 const { errorText, renderError } = require('./errorpage');
+const { rules, playOffline } = require('./offline-game');
 const S = require('./state');
 const Files = require('./files');
 const Win = require('./windows');
@@ -52,13 +53,22 @@ function snapshot(w) {
 // and a fake sign-in page can't pass for the real one. It shares the tab's session (private and Tor stay private).
 // Guard and permission prompts work in it as in a tab (Win.popups).
 const POPUP_URL = /^(https?:|about:blank$)/;
+// The offline page's game. Its best score is kept with the settings, except from private and Tor windows.
+async function offlineGame(wc, isPrivate) {
+  let best = await wc.executeJavaScript(`(${playOffline})((${rules})(), ${S.store.gameBest || 0})`);
+  for (;;) { // until the page goes, which ends the wait with an error
+    if (!isPrivate && Number.isSafeInteger(best) && best > (S.store.gameBest || 0)) { S.store.gameBest = best; Files.saveStore(); }
+    best = await wc.executeJavaScript("document.querySelector('canvas').nextBest()");
+  }
+}
 // Failed loads, in a tab or a popup: an error page that says why, and http again for a page Guard couldn't open over https.
 function watchLoads(tab) {
   const wc = tab.view.webContents;
   // A page that can't load shows Chromium's empty error page; fill it in. Its address stays the one that failed, so Reload retries.
   wc.on('did-fail-load', (_, code, desc, url, isMainFrame) => {
     if (!isMainFrame || code === -3 || url === tab.fellBack || url === tab.upgraded?.to) return; // -3: stopped or replaced; the others: Guard retries over http
-    wc.executeJavaScript(`(${renderError})(${JSON.stringify(errorText(code, desc, url, tab.w.kind === 'tor'))})`).catch(() => {});
+    const error = errorText(code, desc, url, tab.w.kind === 'tor');
+    wc.executeJavaScript(`(${renderError})(${JSON.stringify(error)})`).then(() => error.game && offlineGame(wc, Private.isPrivate(tab.w))).catch(() => {});
   });
   // An address Guard upgraded to https that fails to load (no https there, or a bad certificate) loads over http instead.
   wc.on('did-fail-load', (_, code, _desc, url, isMainFrame) => {
