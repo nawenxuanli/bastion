@@ -12,6 +12,7 @@ if (process.env.BASTION_DOWNLOAD_DIR) app.setPath('downloads', process.env.BASTI
 const PROFILE_ID = /^[a-z0-9]{1,20}$/;
 const PROFILE = (process.argv.find((a) => a.startsWith('--profile=')) || '').slice(10).match(PROFILE_ID)?.[0] || 'default';
 if (PROFILE !== 'default') app.setPath('userData', path.join(BASE_DATA, 'Profiles', PROFILE));
-if (!app.requestSingleInstanceLock()) process.exit(0); // this profile is already open: its process opens a window instead (second-instance)
+if (!app.requestSingleInstanceLock()) process.exit(0); // this profile is already open: its process comes forward instead (second-instance)
+if (process.argv.some((a) => a.startsWith('--bring='))) process.exit(0); // it was to come forward, but has just quit: don't start it
 
 Object.assign(module.exports, { BASE_DATA, PROFILE_ID, PROFILE });

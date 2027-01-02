@@ -410,7 +410,7 @@ function buildMenu() {
   // Right-click on the Dock icon, like Chrome's: open any profile or a new window without bringing Bastion forward first.
   app.dock?.setMenu(Menu.buildFromTemplate([
     { label: 'Profiles', enabled: false },
-    ...Profiles.profiles().map((p) => ({ label: p.name, click: () => Profiles.openProfile(p.id, Win.focusedW()) })),
+    ...Profiles.profiles().map((p) => ({ label: p.name, click: () => Profiles.openProfile(p.id) })),
     { type: 'separator' },
     { label: 'New Window', click: () => Win.createWindow(Tabs.besides(Win.focusedW())) },
     { label: 'New Private Window', click: () => Win.createWindow(Tabs.besides(Win.focusedW()), false, 'private') },
